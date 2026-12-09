@@ -315,6 +315,14 @@ body { padding: clamp(10px, 2vw, 20px); }
 .tag-pill button:hover { color: var(--fg-err); }
 .tag-input { border: 0; background: transparent; color: var(--fg-text); outline: none; font: 12px var(--fg-mono); min-width: 140px; flex: 1; }
 .modal-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px solid var(--fg-border); }
+#confirm-modal-host .modal-backdrop { z-index: 61; }
+#confirm-modal-host .modal-card { width: min(100%, 420px); }
+#confirm-modal-host .modal-foot { justify-content: flex-end; }
+.confirm-message { margin: 0; overflow-wrap: anywhere; }
+.routing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.routing-card { min-width: 0; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--fg-border); border-radius: var(--fg-radius-sm); background: var(--fg-surface-soft); }
+.routing-card h3 { font-size: 13px; }
+@container (max-width: 640px) { .routing-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .thread-project-group { display: grid; gap: 8px; padding: 11px 12px; border-radius: var(--fg-radius-sm); border: 1px solid var(--fg-border); background: var(--fg-surface-soft); }
 .thread-project-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -390,10 +398,21 @@ let threadsData: ThreadListPayload | null = null;
 let providersData: ProvidersPayload | null = null;
 let settingsData: SettingsPayload | null = null;
 let systemLoaded = false;
+let modelsRequest = 0;
+let settingsRequest = 0;
+let settingsUpdates: Promise<unknown> = Promise.resolve();
+
+type RoutingSlot = "ask" | "task";
+type ListedModel = ModelListPayload["models"][number];
 
 function settingEnabled(key: string, fallback = true): boolean {
   const val = settingsData?.values?.[key];
   return typeof val === "boolean" ? val : fallback;
+}
+
+function settingString(key: string, fallback = ""): string {
+  const val = settingsData?.values?.[key];
+  return typeof val === "string" ? val : fallback;
 }
 
 let modalEditingId: string | null = null;
@@ -608,6 +627,7 @@ function renderShell(): void {
             <div class="orb-hero-foot mono tabular" id="orb-foot"></div>
           </section>
           <div id="live-overview"></div>
+          <div id="overview-routing"></div>
           <div id="overview-quota">${quotaData ? renderQuotaCard() : renderQuotaSkeleton()}</div>
           <div id="overview-kpis">${renderSkeletonKpis()}</div>
           <div class="bento">
@@ -1678,8 +1698,88 @@ function renderTimeline(): void {
   );
 }
 
+function uiRouteModel(slot: RoutingSlot): string {
+  return settingString(`default_${slot}_model`, modelsData?.[`ui_default_${slot}_model`] ?? "");
+}
+
+function taskModelReadOnly(model: ListedModel): boolean {
+  if (!model.id.includes("/")) return false;
+  const providerId = model.provider ?? model.id.split("/", 1)[0];
+  const provider = providersData?.providers.find((item) => item.id === providerId);
+  return !settingEnabled("allow_external_workspace_write", true)
+    || provider?.tool_mode === "read_only" || provider?.tool_mode === "disabled";
+}
+
+function routeEfforts(slot: RoutingSlot, modelId: string): string[] {
+  const models = modelsData?.models ?? [];
+  const model = modelId
+    ? models.find((item) => item.id === modelId)
+    : models.find((item) => item.id === modelsData?.codex_config_default_model)
+      ?? models.find((item) => item.is_cli_default);
+  const options = settingsData?.definitions.find((d) => d.key === `default_${slot}_reasoning_effort`)?.options
+    ?? ["", "low", "medium", "high", "xhigh", "max", "ultra"];
+  return (model?.supported_reasoning_efforts ?? ["low", "medium", "high", "xhigh"])
+    .filter((value) => value && options.includes(value));
+}
+
+function renderRoutingCard(slot: RoutingSlot): string {
+  const models = modelsData?.models ?? [];
+  const selected = uiRouteModel(slot);
+  const effort = settingString(`default_${slot}_reasoning_effort`, modelsData?.[`ui_default_${slot}_reasoning_effort`] ?? "");
+  const external = (selected || modelsData?.codex_config_default_model || "").includes("/");
+  const option = (model: ListedModel) => {
+    const selectedModel = model.id === selected;
+    const restricted = slot === "task" && taskModelReadOnly(model);
+    const label = model.id.includes("/") ? model.id : model.display_name;
+    return `<option value="${escapeHtml(model.id)}" ${selectedModel ? "selected" : ""} ${restricted && !selectedModel ? "disabled" : ""}>${escapeHtml(label + (restricted ? t("routingReadOnly") : ""))}</option>`;
+  };
+  const stale = selected && modelsData?.[`${slot}_model_stale`] && selected === modelsData[`ui_default_${slot}_model`];
+  const unavailable = selected && (stale || !models.some((model) => model.id === selected));
+  const efforts = routeEfforts(slot, selected);
+  const officialOptions = models.filter((model) => !model.id.includes("/")).map(option).join("");
+  const externalOptions = models.filter((model) => model.id.includes("/") && (!unavailable || model.id !== selected)).map(option).join("");
+  return `<article class="routing-card">
+    <div class="controls">
+      <h3>${escapeHtml(t(slot === "ask" ? "routingAsk" : "routingTask"))}</h3>
+      <span class="mono subtle">${slot === "ask" ? "codex_ask" : "codex_run_task"}</span>
+    </div>
+    <div class="field">
+      <label for="route-${slot}-model">${escapeHtml(t("routingModel"))}</label>
+      <select class="input" id="route-${slot}-model" data-route-slot="${slot}" data-route-field="model">
+        <option value="">${escapeHtml(t("routingFollowCodex"))}</option>
+        ${unavailable ? `<option value="${escapeHtml(selected)}" selected>${escapeHtml(t("routingModelMissing", { model: selected }))}</option>` : ""}
+        ${officialOptions ? `<optgroup label="${escapeHtml(t("routingOfficial"))}">${officialOptions}</optgroup>` : ""}
+        ${externalOptions ? `<optgroup label="${escapeHtml(t("routingExternal"))}">${externalOptions}</optgroup>` : ""}
+      </select>
+    </div>
+    <div class="field">
+      <label for="route-${slot}-effort">${escapeHtml(t("routingEffort"))}</label>
+      <select class="input" id="route-${slot}-effort" data-route-slot="${slot}" data-route-field="reasoning_effort" ${external ? "disabled" : ""}>
+        <option value="">${escapeHtml(t(external ? "routingEffortAutomatic" : "routingEffortDefault"))}</option>
+        ${external ? "" : efforts.map((value) => `<option value="${escapeHtml(value)}" ${value === effort ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}
+        ${!external && effort && !efforts.includes(effort) ? `<option value="${escapeHtml(effort)}" selected>${escapeHtml(effort)}</option>` : ""}
+      </select>
+    </div>
+  </article>`;
+}
+
+function renderRouting(): void {
+  const mode = settingString("model_override_mode", modelsData?.model_override_mode ?? "fallback");
+  const html = `<section class="fg-shell section routing-section">
+    <div class="section-head">
+      <span class="section-title">${ICONS.layers}<h2>${escapeHtml(t("routingTitle"))}</h2></span>
+      <div class="segmented" role="group" aria-label="${escapeHtml(t("routingTitle"))}">
+        <button type="button" class="seg-btn" data-override-mode="fallback" aria-pressed="${mode === "fallback"}" title="${escapeHtml(t("routingFallbackHint"))}">${escapeHtml(t("routingFallback"))}</button>
+        <button type="button" class="seg-btn" data-override-mode="force" aria-pressed="${mode === "force"}" title="${escapeHtml(t("routingForceHint"))}">${escapeHtml(t("routingForce"))}</button>
+      </div>
+    </div>
+    <div class="routing-grid">${renderRoutingCard("ask")}${renderRoutingCard("task")}</div>
+  </section>`;
+  setHtmlIfChanged("overview-routing", html, html);
+}
+
 function renderSettingsPanel(): void {
-  const defs = settingsData?.definitions || [];
+  const defs = settingsData?.definitions.filter((d) => d.type === "bool") ?? [];
   const vals = settingsData?.values || {};
   const isZh = t("tabSystem") === "系统与线程";
   setHtmlIfChanged(
@@ -1713,27 +1813,34 @@ function renderSystem(): void {
 
   setHtmlIfChanged(
     "local-models",
-    JSON.stringify(modelsData),
+    JSON.stringify([modelsData, uiRouteModel("ask"), uiRouteModel("task"), modelsData?.models.map(taskModelReadOnly), t("localModelsTitle")]),
     !modelsData
       ? `<p class="notice">${escapeHtml(t("loadingModels"))}</p>`
       : !modelsData.models.length
         ? `<p class="notice">${escapeHtml(t("noModels"))}</p>`
         : `<div class="model-grid">${modelsData.models
-            .map(
-              (m) => `
+            .map((m) => {
+              const askSelected = uiRouteModel("ask") === m.id;
+              const taskSelected = uiRouteModel("task") === m.id;
+              return `
           <article class="local-model">
             <div class="call-head">
               <h3 class="mono">${escapeHtml(m.id)}</h3>
               <div class="controls">
                 ${renderProviderBadge(m.provider, m.provider_kind)}
-                ${m.is_configured_default ? `<span class="pill pill-ok">${escapeHtml(t("configuredDefault"))}</span>` : ""}
+                ${m.is_ask_default ? `<span class="pill pill-ok">${escapeHtml(t("routingAskDefault"))}</span>` : ""}
+                ${m.is_task_default ? `<span class="pill pill-ok">${escapeHtml(t("routingTaskDefault"))}</span>` : ""}
                 ${m.is_cli_default ? `<span class="pill">${escapeHtml(t("cliDefault"))}</span>` : ""}
               </div>
             </div>
             ${m.description ? `<p class="muted">${escapeHtml(m.description)}</p>` : ""}
             <div class="controls">${m.supported_reasoning_efforts.map((e) => renderEffortPips(e)).join("")}</div>
-          </article>`,
-            )
+            <div class="controls">
+              <button type="button" class="btn btn-sm" data-set-ask-model="${escapeHtml(m.id)}" aria-pressed="${askSelected}">${escapeHtml(t(askSelected ? "routingResetAsk" : "routingSetAsk"))}</button>
+              <button type="button" class="btn btn-sm" data-set-task-model="${escapeHtml(m.id)}" aria-pressed="${taskSelected}" ${taskModelReadOnly(m) ? `disabled title="${escapeHtml(t("routingReadOnly").trim())}"` : ""}>${escapeHtml(t(taskSelected ? "routingResetTask" : "routingSetTask"))}</button>
+            </div>
+          </article>`;
+            })
             .join("")}</div>`,
   );
 
@@ -1793,6 +1900,7 @@ function renderSystem(): void {
 
 function renderAllData(): void {
   renderOverview();
+  renderRouting();
   renderProviders();
   renderTimeline();
   renderSystem();
@@ -1850,21 +1958,71 @@ async function fetchQuota(force = false): Promise<void> {
 }
 
 async function fetchSettings(): Promise<void> {
+  const request = ++settingsRequest;
   try {
     const res = await app.callServerTool({ name: "codex_app_settings", arguments: { action: "get" } });
     const data = extractStructuredPayload<SettingsPayload>(res);
-    if (data) {
+    if (data && !res?.isError && request === settingsRequest) {
       settingsData = data;
-      renderSettingsPanel();
-      setHtmlIfChanged(
-        "overview-quota",
-        JSON.stringify([quotaData, settingEnabled("show_codex_quota", true), settingEnabled("show_deepseek_balance", true), t("quotaTitle")]),
-        renderQuotaCard(),
-      );
+      renderSettingsChanges();
     }
   } catch {
     // Settings endpoint is best-effort.
   }
+}
+
+function renderSettingsChanges(): void {
+  renderRouting();
+  renderSystem();
+  setHtmlIfChanged(
+    "overview-quota",
+    JSON.stringify([quotaData, settingEnabled("show_codex_quota", true), settingEnabled("show_deepseek_balance", true), t("quotaTitle")]),
+    renderQuotaCard(),
+  );
+}
+
+async function fetchModels(): Promise<void> {
+  const request = ++modelsRequest;
+  try {
+    const res = await app.callServerTool({ name: "codex_app_models", arguments: {} });
+    const data = extractStructuredPayload<ModelListPayload>(res);
+    if (data && !res?.isError && request === modelsRequest) {
+      modelsData = data;
+      renderRouting();
+      renderSystem();
+    }
+  } catch {
+    // Keep the last model list if the server cannot refresh it.
+  }
+}
+
+function assertToolSuccess(res: unknown): void {
+  if (!(res as { isError?: boolean })?.isError) return;
+  const content = (res as { content?: { text?: string }[] }).content ?? [];
+  const message = content.map((item) => item.text).filter(Boolean).join(" ").trim();
+  throw new Error(message || t("toolActionFailed"));
+}
+
+function updateSettingsValues(patch: Record<string, boolean | string>, toastMsg = t("settingsSavedToast")): Promise<boolean> {
+  const update = settingsUpdates.then(async () => {
+    try {
+      const res = await app.callServerTool({ name: "codex_app_settings", arguments: { action: "update", values: patch } });
+      assertToolSuccess(res);
+      const data = extractStructuredPayload<SettingsPayload>(res);
+      if (!data) throw new Error(t("toolActionFailed"));
+      settingsRequest++;
+      settingsData = data;
+      renderSettingsChanges();
+      showToast(toastMsg);
+      void fetchModels();
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  });
+  settingsUpdates = update;
+  return update;
 }
 
 async function fetchProviders(): Promise<void> {
@@ -1874,21 +2032,20 @@ async function fetchProviders(): Promise<void> {
     if (data) {
       providersData = data;
       renderProviders();
+      renderRouting();
+      renderSystem();
     }
   } catch {
     // Providers endpoint is best-effort.
   }
 }
 
-async function fetchSystem(): Promise<void> {
+async function fetchSystem(refreshModels = true): Promise<void> {
   systemLoaded = true;
   await Promise.all([
     fetchSettings(),
     fetchHealth(),
-    app
-      .callServerTool({ name: "codex_app_models", arguments: {} })
-      .then((res) => { modelsData = extractStructuredPayload<ModelListPayload>(res); })
-      .catch(() => {}),
+    refreshModels ? fetchModels() : Promise.resolve(),
     app
       .callServerTool({ name: "codex_app_threads", arguments: { action: "list" } })
       .then((res) => { threadsData = extractStructuredPayload<ThreadListPayload>(res); })
@@ -1896,6 +2053,59 @@ async function fetchSystem(): Promise<void> {
   ]);
   renderSystem();
   renderProviders();
+}
+
+function openConfirmModal(opts: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  danger?: boolean;
+}): Promise<boolean> {
+  if (document.getElementById("confirm-modal-host")) return Promise.resolve(false);
+  const host = document.createElement("div");
+  host.id = "confirm-modal-host";
+  host.innerHTML = `<div class="modal-backdrop">
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <div class="modal-head">
+        <h3 id="confirm-title">${escapeHtml(opts.title)}</h3>
+        <button type="button" class="btn btn-sm btn-subtle" data-confirm-close aria-label="${escapeHtml(t("modalClose"))}">×</button>
+      </div>
+      <p class="confirm-message" id="confirm-message">${escapeHtml(opts.message)}</p>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-confirm-cancel>${escapeHtml(opts.cancelLabel ?? t("modalCancel"))}</button>
+        <button type="button" class="btn ${opts.danger ? "btn-danger" : ""}" data-confirm-accept>${escapeHtml(opts.confirmLabel)}</button>
+      </div>
+    </section>
+  </div>`;
+  const previousFocus = document.activeElement;
+  const wasInert = root.inert;
+  const backdrop = host.firstElementChild;
+  const cancel = host.querySelector<HTMLButtonElement>("[data-confirm-cancel]");
+  return new Promise((resolve) => {
+    const finish = (confirmed: boolean) => {
+      document.removeEventListener("keydown", onKeydown);
+      host.remove();
+      root.inert = wasInert;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+      resolve(confirmed);
+    };
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      finish(false);
+    };
+    backdrop?.addEventListener("click", (event) => {
+      if (event.target === backdrop) finish(false);
+    });
+    host.querySelector("[data-confirm-close]")?.addEventListener("click", () => finish(false));
+    cancel?.addEventListener("click", () => finish(false));
+    host.querySelector("[data-confirm-accept]")?.addEventListener("click", () => finish(true));
+    document.addEventListener("keydown", onKeydown);
+    document.body.append(host);
+    root.inert = true;
+    cancel?.focus();
+  });
 }
 
 function getModalHost(): HTMLDivElement {
@@ -2323,10 +2533,12 @@ function openProviderModal(editProviderId?: string, presetKey?: string): void {
       if (data) {
         providersData = data;
         renderProviders();
+        renderRouting();
+        renderSystem();
       }
       closeProviderModal();
       showToast(t("providerSavedToast", { name: draft.name || draft.id }));
-      if (systemLoaded) void fetchSystem();
+      void fetchModels();
     } catch (err) {
       showToast(String(err));
     }
@@ -2360,17 +2572,20 @@ function bindInputEvents(): void {
         name: "codex_app_providers",
         arguments: { action: "toggle", provider_id: pid, enabled },
       });
+      assertToolSuccess(res);
       const data = extractStructuredPayload<ProvidersPayload>(res);
       if (data) {
         providersData = data;
         renderProviders();
+        renderRouting();
+        renderSystem();
         const item = data.providers.find((p) => p.id === pid);
         showToast(enabled ? t("providerToggledOn", { name: item?.name || pid }) : t("providerToggledOff", { name: item?.name || pid }));
-        if (systemLoaded) void fetchSystem();
+        void fetchModels();
       }
     } catch (err) {
       toggle.checked = !enabled;
-      showToast(String(err));
+      showToast(err instanceof Error ? err.message : String(err));
     }
   });
   document.getElementById("system-settings")?.addEventListener("change", async (e) => {
@@ -2378,29 +2593,24 @@ function bindInputEvents(): void {
     if (!toggle) return;
     const key = toggle.dataset.settingToggle!;
     const val = toggle.checked;
-    try {
-      const res = await app.callServerTool({
-        name: "codex_app_settings",
-        arguments: { action: "update", values: { [key]: val } },
-      });
-      const data = extractStructuredPayload<SettingsPayload>(res);
-      if (data) {
-        settingsData = data;
-        renderSettingsPanel();
-        setHtmlIfChanged(
-          "overview-quota",
-          JSON.stringify([quotaData, settingEnabled("show_codex_quota", true), settingEnabled("show_deepseek_balance", true), t("quotaTitle")]),
-          renderQuotaCard(),
-        );
-        showToast(t("settingsSavedToast"));
-        if (key === "show_deepseek_balance" && val) {
-          void fetchQuota(true);
-        }
-      }
-    } catch (err) {
+    toggle.disabled = true;
+    if (await updateSettingsValues({ [key]: val })) {
+      if (key === "show_deepseek_balance" && val) void fetchQuota(true);
+    } else {
       toggle.checked = !val;
-      showToast(String(err));
     }
+    toggle.disabled = false;
+  });
+  document.getElementById("overview-routing")?.addEventListener("change", async (e) => {
+    const select = (e.target as HTMLElement).closest<HTMLSelectElement>("select[data-route-slot]");
+    if (!select) return;
+    const slot = select.dataset.routeSlot as RoutingSlot;
+    const field = select.dataset.routeField as "model" | "reasoning_effort";
+    const key = `default_${slot}_${field}`;
+    const previous = settingString(key, modelsData?.[`ui_default_${slot}_${field}`] ?? "");
+    select.disabled = true;
+    if (!await updateSettingsValues({ [key]: select.value })) select.value = previous;
+    select.disabled = false;
   });
 }
 
@@ -2497,7 +2707,25 @@ async function runRefreshAction(
 
 root.addEventListener("click", async (event) => {
   const button = (event.target as HTMLElement).closest("button");
-  if (!button) return;
+  if (!button || button.disabled) return;
+
+  if (button.dataset.overrideMode) {
+    const mode = button.dataset.overrideMode;
+    if (mode !== settingString("model_override_mode", modelsData?.model_override_mode ?? "fallback")) {
+      button.disabled = true;
+      await updateSettingsValues({ model_override_mode: mode });
+      button.disabled = false;
+    }
+    return;
+  }
+  if (button.dataset.setAskModel || button.dataset.setTaskModel) {
+    const slot = button.dataset.setAskModel ? "ask" : "task";
+    const model = button.dataset.setAskModel ?? button.dataset.setTaskModel!;
+    button.disabled = true;
+    await updateSettingsValues({ [`default_${slot}_model`]: uiRouteModel(slot) === model ? "" : model });
+    button.disabled = false;
+    return;
+  }
 
   if (button.hasAttribute("data-toggle-lang")) {
     toggleLang();
@@ -2539,7 +2767,7 @@ root.addEventListener("click", async (event) => {
   if (button.id === "refresh") {
     const targets =
       activeTab === "overview"
-        ? ["orb-hero", "overview-quota", "overview-kpis", "overview-chart"]
+        ? ["orb-hero", "overview-routing", "overview-quota", "overview-kpis", "overview-chart"]
         : activeTab === "providers"
           ? ["tab-providers"]
           : activeTab === "timeline"
@@ -2550,7 +2778,8 @@ root.addEventListener("click", async (event) => {
         fetchTelemetry(),
         fetchQuota(true),
         fetchProviders(),
-        activeTab === "system" ? fetchSystem() : Promise.resolve(),
+        fetchModels(),
+        activeTab === "system" ? fetchSystem(false) : fetchSettings(),
       ]);
     });
     return;
@@ -2571,17 +2800,33 @@ root.addEventListener("click", async (event) => {
     const pid = button.dataset.providerDelete;
     const item = providersData?.providers.find((p) => p.id === pid);
     const label = item?.name || pid;
-    if (!window.confirm(t("providerDeleteConfirm", { name: label }))) return;
-    const res = await app.callServerTool({
-      name: "codex_app_providers",
-      arguments: { action: "delete", provider_id: pid },
-    });
-    const data = extractStructuredPayload<ProvidersPayload>(res);
-    if (data) {
-      providersData = data;
-      renderProviders();
+    try {
+      if (!await openConfirmModal({
+        title: t("confirmDeleteTitle"),
+        message: t("providerDeleteConfirm", { name: label }),
+        confirmLabel: t("providerDelete"),
+        danger: true,
+      })) return;
+      button.disabled = true;
+      const res = await app.callServerTool({
+        name: "codex_app_providers",
+        arguments: { action: "delete", provider_id: pid },
+      });
+      assertToolSuccess(res);
+      const data = extractStructuredPayload<ProvidersPayload>(res);
+      if (data) {
+        providersData = data;
+        renderProviders();
+        renderRouting();
+        renderSystem();
+      }
       showToast(t("providerDeletedToast", { name: label }));
-      if (systemLoaded) void fetchSystem();
+      void fetchSettings();
+      void fetchModels();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      button.disabled = false;
     }
     return;
   }
@@ -2631,10 +2876,23 @@ root.addEventListener("click", async (event) => {
     return;
   }
   if (button.id === "clear") {
-    if (!window.confirm(t("clearConfirm"))) return;
-    await app.callServerTool({ name: "codex_clear_telemetry", arguments: {} });
-    showToast(t("clearedToast"));
-    await fetchTelemetry();
+    try {
+      if (!await openConfirmModal({
+        title: t("confirmClearTitle"),
+        message: t("clearConfirm"),
+        confirmLabel: t("confirmClearAction"),
+        danger: true,
+      })) return;
+      button.disabled = true;
+      const res = await app.callServerTool({ name: "codex_clear_telemetry", arguments: {} });
+      assertToolSuccess(res);
+      showToast(t("clearedToast"));
+      await fetchTelemetry();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      button.disabled = false;
+    }
     return;
   }
   if (button.id === "export-json") {
@@ -2645,11 +2903,24 @@ root.addEventListener("click", async (event) => {
     return;
   }
   if (button.id === "reset") {
-    if (!window.confirm(t("resetConfirm"))) return;
-    triggerButtonSpin(button);
-    await app.callServerTool({ name: "codex_app_threads", arguments: { action: "reset" } });
-    showToast(t("resetToast"));
-    await fetchSystem();
+    try {
+      if (!await openConfirmModal({
+        title: t("confirmResetTitle"),
+        message: t("resetConfirm"),
+        confirmLabel: t("confirmResetAction"),
+        danger: true,
+      })) return;
+      button.disabled = true;
+      triggerButtonSpin(button);
+      const res = await app.callServerTool({ name: "codex_app_threads", arguments: { action: "reset" } });
+      assertToolSuccess(res);
+      showToast(t("resetToast"));
+      await fetchSystem();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      button.disabled = false;
+    }
     return;
   }
   if (button.dataset.cancel) {
@@ -2746,4 +3017,5 @@ orbInstance?.redraw();
 void fetchTelemetry();
 void fetchProviders();
 void fetchHealth();
+void fetchModels();
 void fetchSettings().then(() => fetchQuota(settingEnabled("fresh_quota_on_open", true)));

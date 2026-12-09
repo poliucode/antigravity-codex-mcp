@@ -3,6 +3,19 @@
 本文件记录 `antigravity-codex-mcp` 的所有重要版本变更。
 <!-- 请统一使用简体中文编写更新日志，GitHub Release 工作流会自动提取对应 `## [x.y.z]` 章节作为发布说明 -->
 
+## [3.4.0] - 2026-12-09
+
+### 修复
+- **沙箱环境下确认弹窗失效问题（`ui/src/dashboard.ts`、`ui/src/i18n.ts`，关闭 [#7](https://github.com/poliucode/antigravity-codex-mcp/issues/7)）**：
+  - 将「删除模型源」、「清空历史」与「重置进程」三处原本调用浏览器原生 `window.confirm()` 的交互（在无 `allow-modals` 的 Antigravity 沙箱 iframe 中会被静默拦截返回 `false`）全部替换为遵循 Frosted Graphite 视觉规范的自定义 DOM 确认弹窗 `openConfirmModal()`（支持遮罩点击、`Esc` 取消、焦点隔离与 `×` 关闭）。
+  - 为上述三个高危操作补齐按钮防连点锁定、`try/catch` 异常捕获与 `isError` Toast 错误提示，并在前端单元测试中加入静态扫描断言，禁止 `ui/src/*.ts` 引入原生 `window.confirm` / `window.alert` / `window.prompt`。
+
+### 新增
+- **UI 双通道默认模型与推理等级选择（`codex_mcp/settings.py`、`codex_mcp/client.py`、`ui/src/dashboard.ts`，关闭 [#8](https://github.com/poliucode/antigravity-codex-mcp/issues/8)）**：
+  - 扩展 `SettingsStore`（`codex-mcp-settings.json`）支持字符串与枚举配置，在完全不改写 `~/.codex/config.toml` 的前提下新增**问答（`codex_ask`）**与**编码任务（`codex_run_task` / `codex_start_task`）**两套独立默认模型与推理强度选择，以及 `model_override_mode` 策略切换（`缺省时使用 fallback` / `强制使用 force`，已有 `thread_id` 多轮续聊始终保持原线程引擎归属不被打断）。
+  - 概览页新增「默认模型路由（Default Model Routing）」双向控制卡片，模型列表按「官方 Codex」与「第三方 / 中转站」分组展示，推理等级下拉框按所选模型动态适配并在编码槽位自动限制只读中转站；「系统与线程 → 本地模型矩阵」卡片同步支持一键「设为问答默认 / 设为编码默认」。
+  - 补齐 `list_models()` 跨引擎默认标识（`is_ask_default`、`is_task_default`）与 `supported_reasoning_efforts` 兜底展示，并在禁用/删除第三方模型源时提供失效自愈回退与自动清理机制。
+
 ## [3.3.0] - 2026-12-08
 
 ### 新增

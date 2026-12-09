@@ -68,9 +68,11 @@
 
 ![Codex Monitor Dark](./docs/images/dashboard-dark.png)
 
-### 5. 模型源（Providers）与 DeepSeek / 第三方中转支持（v3.0–v3.2）
+### 5. 模型源（Providers）、UI 默认路由与 DeepSeek / 第三方中转支持（v3.0–v3.4）
 
-支持在不改写 `~/.codex/config.toml`、完全不干扰官方 Codex 通道的前提下，通过独立双引擎扩展**第三方 OpenAI 兼容 API（内置 DeepSeek 官方预设 + 任意中转站）**，现已支持**只读代码分析（`codex_ask` + `cwd`）与工作区读写编码（`codex_run_task` / `codex_start_task`）**：
+支持在不改写 `~/.codex/config.toml`、完全不干扰官方 Codex 通道的前提下，通过独立双引擎扩展**第三方 OpenAI 兼容 API（内置 DeepSeek 官方预设 + 任意中转站）**，现已支持**只读代码分析（`codex_ask` + `cwd`）与工作区读写编码（`codex_run_task` / `codex_start_task`）**，并可在前端直接切换默认路由：
+
+- **UI 双通道默认模型与推理等级选择（v3.4+）**：在 `Codex Monitor` 概览页与「本地模型矩阵」中，可分别为**问答（`codex_ask`）**和**编码任务（`codex_run_task` / `codex_start_task`）**指定官方 Codex 或第三方中转站默认模型及推理强度，并支持 `缺省时使用（Fallback）` 与 `强制使用（Force，锁定覆盖主 Agent 传参）` 两种生效策略；配置持久化于本机 `~/.gemini/config/codex-mcp-settings.json`，零改动 `~/.codex/config.toml`。
 
 - **零外部依赖标准库客户端 + 本地 Tool-Calling Agent 循环（`codex_mcp/providers.py`、`codex_mcp/agent_tools.py`）**：原生支持 `/v1/chat/completions` SSE 流式与非流式 JSON 兼容响应、DeepSeek `reasoning_content` 跨轮思考链保留、历史工具输出自动折叠，以及工作区隔离工具集（只读 `list_dir` / `read_file` / `search_files` 与读写 `write_file` / `edit_file` / `delete_file` / 可中断 `run_command`），并严格保护 `.git/` 目录、拦截高危命令与接入 Git 变更审计。
 - **密钥隔离与细粒度权限控制**：配置独立保存于本机 `~/.gemini/config/codex-mcp-providers.json`（支持 `env:VAR_NAME` 环境变量引用与脱敏返回，**主大模型永不接触明文 Key**）；可在前端弹窗单独配置每个模型源的工具权限 `tool_mode`（`读写+命令` / `仅读写` / `仅只读` / `纯文本`）与最大轮次 `max_tool_rounds`，并在「系统与线程」开关中心提供全局工作区写入与命令执行总开关。

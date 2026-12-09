@@ -132,12 +132,30 @@ export interface TelemetrySnapshot {
   defaults: {
     default_model?: string | null;
     default_reasoning_effort?: string | null;
+    default_ask_model?: string | null;
+    default_ask_reasoning_effort?: string | null;
+    default_task_model?: string | null;
+    default_task_reasoning_effort?: string | null;
     codex_exe?: string | null;
   };
 }
 
 export interface ModelListPayload {
   configured_default_model?: string | null;
+  configured_default_reasoning_effort?: string | null;
+  configured_ask_model?: string | null;
+  configured_ask_reasoning_effort?: string | null;
+  configured_task_model?: string | null;
+  configured_task_reasoning_effort?: string | null;
+  codex_config_default_model?: string | null;
+  codex_config_default_reasoning_effort?: string | null;
+  ui_default_ask_model?: string;
+  ui_default_ask_reasoning_effort?: string;
+  ui_default_task_model?: string;
+  ui_default_task_reasoning_effort?: string;
+  ask_model_stale?: boolean;
+  task_model_stale?: boolean;
+  model_override_mode?: "fallback" | "force";
   models: {
     id: string;
     raw_id?: string;
@@ -150,6 +168,8 @@ export interface ModelListPayload {
     supported_reasoning_efforts: string[];
     is_cli_default: boolean;
     is_configured_default: boolean;
+    is_ask_default?: boolean;
+    is_task_default?: boolean;
   }[];
 }
 
@@ -244,7 +264,8 @@ export interface DeepSeekBalancePayload {
 export interface SettingDefinition {
   key: string;
   type: "bool" | string;
-  default: boolean;
+  default: boolean | string;
+  options?: string[];
   group: string;
   label_zh: string;
   label_en: string;
@@ -255,7 +276,7 @@ export interface SettingDefinition {
 export interface SettingsPayload {
   action?: string;
   config_path: string;
-  values: Record<string, boolean>;
+  values: Record<string, boolean | string>;
   definitions: SettingDefinition[];
 }
 

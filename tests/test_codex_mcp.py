@@ -23,7 +23,72 @@ if str(MCP_DIR) not in sys.path:
 
 import codex_client
 import codex_mcp.client as codex_mcp_client
+from codex_mcp.providers import ProviderManager, ProviderStore
+from codex_mcp.settings import SettingsStore
 import run_server
+
+
+class TestSettingsStore(unittest.TestCase):
+    def test_settings_store_string_and_enum_validation_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            store = SettingsStore(path)
+            values = {
+                "default_ask_model": "official-ask",
+                "default_task_model": "relay/vendor/task",
+                "default_ask_reasoning_effort": "high",
+                "default_task_reasoning_effort": "ultra",
+                "model_override_mode": "force",
+            }
+            store.update({key: f" {value} " for key, value in values.items()})
+            reloaded = SettingsStore(path)
+            for key, value in values.items():
+                self.assertEqual(store.get_str(key), value)
+                self.assertEqual(reloaded.get_str(key), value)
+            self.assertEqual(reloaded.get_str("show_codex_quota", "fallback"), "fallback")
+            self.assertEqual(reloaded.get_str("missing", "fallback"), "fallback")
+            self.assertTrue(reloaded.get_bool("default_ask_model", True))
+
+            invalid = [
+                ("default_ask_reasoning_effort", "extreme"),
+                ("default_task_reasoning_effort", True),
+                ("model_override_mode", "auto"),
+                ("model_override_mode", None),
+                ("default_ask_model", 17),
+                ("default_ask_model", "model\n"),
+                ("default_task_model", "two\rlines"),
+                ("default_task_model", "x" * 201),
+                ("show_codex_quota", 0),
+            ]
+            for key, value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    store.update({"allow_external_run_command": False, key: value})
+            self.assertTrue(store.get_bool("allow_external_run_command"))
+            self.assertTrue(SettingsStore(path).get_bool("allow_external_run_command"))
+
+            clearable = tuple(key for key in values if key != "model_override_mode")
+            store.update(dict.fromkeys(clearable))
+            self.assertEqual(SettingsStore(path).get_str("model_override_mode"), "force")
+            for key in clearable:
+                self.assertEqual(SettingsStore(path).get_str(key), "")
+
+            path.write_text(json.dumps({"values": {
+                "show_codex_quota": "false",
+                "ephemeral_threads": False,
+                "default_ask_model": "bad\nmodel",
+                "default_task_model": " retained ",
+                "default_ask_reasoning_effort": " max ",
+                "default_task_reasoning_effort": "unknown",
+                "model_override_mode": "unknown",
+            }}), encoding="utf-8")
+            loaded = SettingsStore(path)
+            self.assertEqual(loaded.get_str("default_ask_model"), "")
+            self.assertEqual(loaded.get_str("default_task_model"), "retained")
+            self.assertEqual(loaded.get_str("default_ask_reasoning_effort"), "max")
+            self.assertEqual(loaded.get_str("default_task_reasoning_effort"), "")
+            self.assertEqual(loaded.get_str("model_override_mode"), "fallback")
+            self.assertTrue(loaded.get_bool("show_codex_quota"))
+            self.assertFalse(loaded.get_bool("ephemeral_threads"))
 
 
 class TestCodexDiscoveryAndConfig(unittest.TestCase):
@@ -281,6 +346,137 @@ class TestAppServerClient(unittest.TestCase):
         client_threading.Thread.side_effect = track_thread
         self.enterContext(mock.patch.object(codex_mcp_client, "threading", client_threading))
         self.addCleanup(join_threads)
+
+    def test_dual_slot_model_routing_fallback_force_and_stale_recovery(self) -> None:
+        self.client.settings = SettingsStore(Path(self.tmp) / "settings.json")
+        self.client.providers = ProviderManager(store=ProviderStore(Path(self.tmp) / "providers.json"))
+        self.client.manage_providers("save", provider={
+            "id": "relay", "base_url": "https://relay.example", "api_key": "test-key",
+            "models": ["vendor/model"],
+        })
+        self.client.manage_settings("update", values={
+            "default_ask_model": "ask-model", "default_ask_reasoning_effort": "high",
+            "default_task_model": "relay/vendor/model", "default_task_reasoning_effort": "xhigh",
+        })
+        self.client.providers._threads["ext-existing"] = {"provider": "relay", "raw_model": "vendor/model"}
+        defaults = {
+            "default_model": "cli-model", "default_reasoning_effort": "medium",
+            "cached_models": {"caller-model": {"supported_reasoning_levels": ["low", "medium"]}},
+        }
+        live_models = {"data": [
+            {"id": "ask-model"},
+            {"id": "caller-model", "supportedReasoningEfforts": [
+                {"effort": "medium"}, {"reasoningEffort": "max"}, "ultra", None,
+            ]},
+            {"id": "cli-model", "isDefault": True, "supported_reasoning_efforts": ["high"]},
+        ]}
+
+        def launch(**kwargs):
+            return ({
+                "job_id": "job-test", "model": kwargs["model"],
+                "reasoning_effort": kwargs["reasoning_effort"], "thread_id": kwargs["thread_id"],
+            }, None, None)
+
+        with (
+            mock.patch.object(codex_mcp_client, "read_codex_defaults", return_value=defaults),
+            mock.patch.object(self.client, "ensure_started"),
+            mock.patch.object(self.client, "_request", return_value=live_models),
+            mock.patch.object(self.client, "_launch_job", side_effect=launch) as launched,
+            mock.patch.object(self.client, "_wait_for_job"),
+        ):
+            def check_route(method, expected_model, expected_effort, expected_provider=None, **kwargs):
+                method(prompt="Test", cwd=self.tmp, **kwargs)
+                request = launched.call_args.kwargs
+                self.assertEqual(request["model"], expected_model)
+                self.assertEqual(request["reasoning_effort"], expected_effort)
+                self.assertEqual(request["thread_id"], kwargs.get("thread_id"))
+                route = request["external_route"]
+                if expected_provider is None:
+                    self.assertIsNone(route)
+                else:
+                    self.assertEqual((route[0]["id"], route[1]), (expected_provider, "vendor/model"))
+
+            check_route(self.client.ask, "ask-model", "high")
+            check_route(self.client.run_task, "relay/vendor/model", None, "relay", reasoning_effort="max")
+            check_route(self.client.start_task, "relay/vendor/model", None, "relay")
+            check_route(self.client.ask, "caller-model", "low", model=" caller-model ", reasoning_effort=" low ")
+            check_route(self.client.run_task, "caller-model", None, model="caller-model")
+            check_route(self.client.ask, None, None, "relay", thread_id="ext-existing")
+
+            catalog = self.client.list_models()
+            models = {model["id"]: model for model in catalog["models"]}
+            self.assertEqual(catalog["configured_ask_model"], "ask-model")
+            self.assertEqual(catalog["configured_ask_reasoning_effort"], "high")
+            self.assertEqual(catalog["configured_task_model"], "relay/vendor/model")
+            self.assertIsNone(catalog["configured_task_reasoning_effort"])
+            self.assertEqual(catalog["ui_default_task_reasoning_effort"], "xhigh")
+            self.assertEqual(catalog["configured_default_model"], "relay/vendor/model")
+            self.assertEqual(catalog["configured_default_reasoning_effort"], "high")
+            self.assertEqual(catalog["codex_config_default_model"], "cli-model")
+            self.assertEqual(catalog["codex_config_default_reasoning_effort"], "medium")
+            self.assertEqual(catalog["model_override_mode"], "fallback")
+            self.assertTrue(models["ask-model"]["is_ask_default"])
+            self.assertFalse(models["ask-model"]["is_task_default"])
+            self.assertTrue(models["relay/vendor/model"]["is_task_default"])
+            self.assertTrue(models["relay/vendor/model"]["is_configured_default"])
+            self.assertFalse(models["cli-model"]["is_configured_default"])
+            self.assertEqual(models["ask-model"]["supported_reasoning_efforts"], ["low", "medium", "high", "xhigh"])
+            self.assertEqual(models["caller-model"]["supported_reasoning_efforts"], ["low", "medium", "max", "ultra"])
+            self.assertEqual(models["cli-model"]["supported_reasoning_efforts"], ["high"])
+            telemetry = self.client.get_telemetry()["defaults"]
+            self.assertEqual(telemetry["default_model"], "relay/vendor/model")
+            self.assertEqual(telemetry["default_ask_model"], "ask-model")
+            self.assertEqual(telemetry["default_task_model"], "relay/vendor/model")
+
+            self.client.manage_settings("update", values={"model_override_mode": "force"})
+            check_route(self.client.ask, "ask-model", "high", model="caller-model", reasoning_effort="low")
+            check_route(self.client.start_task, "relay/vendor/model", None, "relay", model="caller-model")
+            check_route(self.client.run_task, "caller-model", "low", model="caller-model",
+                        reasoning_effort="low", thread_id="official-existing")
+            check_route(self.client.ask, None, None, "relay", thread_id="ext-existing")
+            self.client.manage_settings("update", values={"default_ask_reasoning_effort": ""})
+            check_route(self.client.ask, "ask-model", None, model="caller-model", reasoning_effort="max")
+            check_route(self.client.ask, "ask-model", "max", model="ask-model", reasoning_effort="max")
+            self.client.manage_settings("update", values={
+                "default_ask_model": "relay/vendor/model", "default_ask_reasoning_effort": "high",
+                "default_task_model": "caller-model",
+            })
+            check_route(self.client.ask, "relay/vendor/model", None, "relay")
+            check_route(self.client.start_task, "caller-model", "xhigh")
+
+            self.client.manage_providers("toggle", provider_id="relay", enabled=False)
+            check_route(self.client.ask, None, None)
+            check_route(self.client.ask, "caller-model", "low", model="caller-model", reasoning_effort="low")
+            stale = self.client.list_models()
+            self.assertTrue(stale["ask_model_stale"])
+            self.assertEqual(stale["ui_default_ask_model"], "relay/vendor/model")
+            self.assertEqual(stale["configured_ask_model"], "cli-model")
+            self.assertEqual(stale["configured_ask_reasoning_effort"], "medium")
+            self.assertTrue(next(m for m in stale["models"] if m["id"] == "cli-model")["is_ask_default"])
+            self.client.manage_providers("toggle", provider_id="relay", enabled=True)
+            check_route(self.client.ask, "relay/vendor/model", None, "relay")
+
+            self.client.manage_settings("update", values={"default_task_model": "relay/vendor/model"})
+            self.client.manage_providers("delete", provider_id=" RELAY ")
+            self.assertEqual(self.client.manage_providers("list")["providers"], [])
+            check_route(self.client.ask, None, None)
+            check_route(self.client.start_task, None, None)
+            cleaned = self.client.list_models()
+            for slot in ("ask", "task"):
+                self.assertEqual(cleaned[f"ui_default_{slot}_model"], "")
+                self.assertEqual(cleaned[f"ui_default_{slot}_reasoning_effort"], "")
+                self.assertEqual(cleaned[f"configured_{slot}_model"], "cli-model")
+                self.assertFalse(cleaned[f"{slot}_model_stale"])
+
+            self.client.manage_settings("update", values={
+                "default_task_model": "missing/model", "default_task_reasoning_effort": "high",
+            })
+            check_route(self.client.run_task, None, None)
+            self.assertTrue(self.client.list_models()["task_model_stale"])
+            self.client.manage_settings("update", values={
+                "default_task_model": "", "default_task_reasoning_effort": "high",
+            })
+            check_route(self.client.start_task, "caller-model", "high", model="caller-model", reasoning_effort="low")
 
     def test_turn_notifications_update_live_steps_and_keep_final_message(self) -> None:
         snapshots = []
@@ -1024,6 +1220,13 @@ class TestAppServerClient(unittest.TestCase):
 
 
 class TestMcpFramingAndApps(unittest.TestCase):
+    def test_ui_sources_forbid_native_modal_dialogs(self) -> None:
+        sources = sorted((MCP_DIR / "ui" / "src").glob("*.ts"))
+        self.assertTrue(sources)
+        for path in sources:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"\bwindow\s*\.\s*(confirm|alert|prompt)\b")
+
     @staticmethod
     def tool_request(request_id, name, arguments):
         return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": {

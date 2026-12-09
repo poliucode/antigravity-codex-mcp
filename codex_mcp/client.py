@@ -476,6 +476,77 @@ class CodexAppServerClient:
             shutil.rmtree(self._ask_cwd, ignore_errors=True)
             self._ask_cwd = None
 
+    def _resolve_slot_defaults(self, slot: str, codex_defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+        raw_ui_model = self.settings.get_str(f"default_{slot}_model", "")
+        raw_ui_effort = self.settings.get_str(f"default_{slot}_reasoning_effort", "")
+        external = "/" in raw_ui_model
+        stale = False
+        if external:
+            try:
+                stale = self.providers.resolve_route(raw_ui_model, None) is None
+            except ValueError:
+                # Disabled providers and providers without a routable model reject explicit routes.
+                stale = True
+        ui_model = "" if stale else raw_ui_model
+        ui_effort = "" if external else raw_ui_effort
+        cfg_model = (codex_defaults or {}).get("default_model")
+        cfg_effort = (codex_defaults or {}).get("default_reasoning_effort")
+        effective_model = ui_model or cfg_model
+        effective_effort = None if effective_model and "/" in effective_model else (ui_effort or cfg_effort)
+        return {
+            "raw_ui_model": raw_ui_model,
+            "raw_ui_effort": raw_ui_effort,
+            "ui_model": ui_model,
+            "ui_effort": ui_effort,
+            "stale": stale,
+            "effective_model": effective_model,
+            "effective_effort": effective_effort,
+        }
+
+    def _resolve_effective_request(
+        self, *, slot: str, model: str | None, reasoning_effort: str | None, thread_id: str | None,
+    ) -> tuple[str | None, str | None]:
+        caller_model = (model or "").strip() or None
+        caller_effort = (reasoning_effort or "").strip() or None
+        if thread_id and thread_id.strip():
+            return caller_model, caller_effort
+
+        slot_info = self._resolve_slot_defaults(slot)
+        mode = self.settings.get_str("model_override_mode", "fallback")
+        ui_model = slot_info["ui_model"] or None
+        ui_effort = slot_info["ui_effort"] or None
+        if mode == "force" and ui_model:
+            effort = ui_effort or (caller_effort if caller_model in {None, ui_model} else None)
+            return ui_model, None if "/" in ui_model else effort
+
+        effective_model = caller_model or ui_model
+        if effective_model and "/" in effective_model:
+            return effective_model, None
+        return effective_model, (ui_effort or caller_effort) if mode == "force" else (caller_effort or ui_effort)
+
+    def _configured_model_defaults(self, defaults: dict[str, Any]) -> dict[str, Any]:
+        ask = self._resolve_slot_defaults("ask", defaults)
+        task = self._resolve_slot_defaults("task", defaults)
+        return {
+            "configured_default_model": task["effective_model"] or ask["effective_model"] or defaults.get("default_model"),
+            "configured_default_reasoning_effort": (
+                task["effective_effort"] or ask["effective_effort"] or defaults.get("default_reasoning_effort")
+            ),
+            "configured_ask_model": ask["effective_model"],
+            "configured_ask_reasoning_effort": ask["effective_effort"],
+            "configured_task_model": task["effective_model"],
+            "configured_task_reasoning_effort": task["effective_effort"],
+            "codex_config_default_model": defaults.get("default_model"),
+            "codex_config_default_reasoning_effort": defaults.get("default_reasoning_effort"),
+            "ui_default_ask_model": ask["raw_ui_model"],
+            "ui_default_ask_reasoning_effort": ask["raw_ui_effort"],
+            "ui_default_task_model": task["raw_ui_model"],
+            "ui_default_task_reasoning_effort": task["raw_ui_effort"],
+            "ask_model_stale": ask["stale"],
+            "task_model_stale": task["stale"],
+            "model_override_mode": self.settings.get_str("model_override_mode", "fallback"),
+        }
+
     def list_models(self) -> dict[str, Any]:
         self.ensure_started()
         defaults = read_codex_defaults()
@@ -488,11 +559,14 @@ class CodexAppServerClient:
             if not model_id:
                 continue
             cache_meta = cached.get(model_id) or {}
-            supported = cache_meta.get("supported_reasoning_levels") or [
-                lvl.get("effort")
-                for lvl in (entry.get("supportedReasoningEfforts") or [])
-                if lvl.get("effort")
-            ]
+            supported: list[str] = []
+            live_efforts = entry.get("supportedReasoningEfforts") or entry.get("supported_reasoning_efforts") or []
+            for level in [*(cache_meta.get("supported_reasoning_levels") or []), *live_efforts]:
+                effort = (level.get("effort") or level.get("reasoningEffort")) if isinstance(level, dict) else level
+                if isinstance(effort, str) and effort and effort not in supported:
+                    supported.append(effort)
+            if not supported:
+                supported = ["low", "medium", "high", "xhigh"]
             models.append(
                 {
                     "id": model_id,
@@ -507,11 +581,15 @@ class CodexAppServerClient:
                     ),
                     "supported_reasoning_efforts": supported,
                     "is_cli_default": bool(entry.get("isDefault")),
-                    "is_configured_default": model_id == defaults.get("default_model"),
                 }
             )
 
         models.extend(self.providers.list_enabled_models())
+        configured = self._configured_model_defaults(defaults)
+        for model in models:
+            model["is_ask_default"] = model["id"] == configured["configured_ask_model"]
+            model["is_task_default"] = model["id"] == configured["configured_task_model"]
+            model["is_configured_default"] = model["is_task_default"] or model["is_ask_default"]
 
         return {
             "codex_exe": self.codex_exe,
@@ -520,13 +598,12 @@ class CodexAppServerClient:
                 "type": self._account.get("type"),
                 "plan_type": self._account.get("planType"),
             },
-            "configured_default_model": defaults.get("default_model"),
-            "configured_default_reasoning_effort": defaults.get("default_reasoning_effort"),
+            **configured,
             "models": models,
         }
 
     def run_doctor(self) -> dict[str, Any]:
-        defaults = read_codex_defaults()
+        configured = self._configured_model_defaults(read_codex_defaults())
         allow_api_key = self._allow_api_key()
         report: dict[str, Any] = {
             "ok": False,
@@ -540,8 +617,8 @@ class CodexAppServerClient:
             "codex_exe": None,
             "user_agent": None,
             "account": {},
-            "configured_default_model": defaults.get("default_model"),
-            "configured_default_reasoning_effort": defaults.get("default_reasoning_effort"),
+            "configured_default_model": configured["configured_default_model"],
+            "configured_default_reasoning_effort": configured["configured_default_reasoning_effort"],
             "model_count": 0,
             "ui_bundles": {},
         }
@@ -936,6 +1013,10 @@ class CodexAppServerClient:
         progress_hook: Callable[[str], None] | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
+        thread_id = (thread_id or "").strip() or None
+        model, reasoning_effort = self._resolve_effective_request(
+            slot="ask", model=model, reasoning_effort=reasoning_effort, thread_id=thread_id,
+        )
         route = self.providers.resolve_route(model, thread_id)
         explicit_cwd = bool(isinstance(cwd, str) and cwd.strip())
         wait_sec = _resolve_sync_wait(sync_wait_sec)
@@ -966,6 +1047,10 @@ class CodexAppServerClient:
         progress_hook: Callable[[str], None] | None = None,
         deadline: float | None = None,
     ) -> dict[str, Any]:
+        thread_id = (thread_id or "").strip() or None
+        model, reasoning_effort = self._resolve_effective_request(
+            slot="task", model=model, reasoning_effort=reasoning_effort, thread_id=thread_id,
+        )
         route = self.providers.resolve_route(model, thread_id)
         if route is not None and sandbox == "workspace-write" and not self.settings.get_bool("allow_external_workspace_write", True):
             raise ValueError("Third-party workspace-write is disabled in Settings (allow_external_workspace_write).")
@@ -992,6 +1077,10 @@ class CodexAppServerClient:
         session_key: str | None = None,
         timeout_sec: float | None = None,
     ) -> dict[str, Any]:
+        thread_id = (thread_id or "").strip() or None
+        model, reasoning_effort = self._resolve_effective_request(
+            slot="task", model=model, reasoning_effort=reasoning_effort, thread_id=thread_id,
+        )
         route = self.providers.resolve_route(model, thread_id)
         if route is not None and sandbox == "workspace-write" and not self.settings.get_bool("allow_external_workspace_write", True):
             raise ValueError("Third-party workspace-write is disabled in Settings (allow_external_workspace_write).")
@@ -1456,7 +1545,20 @@ class CodexAppServerClient:
         enabled: bool | None = None,
         provider: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        return self.providers.manage(action, provider_id=provider_id, enabled=enabled, provider=provider)
+        if action == "delete" and provider_id:
+            provider_id = provider_id.strip().lower()
+        result = self.providers.manage(action, provider_id=provider_id, enabled=enabled, provider=provider)
+        if action == "delete" and provider_id:
+            prefix = f"{provider_id}/"
+            updates = {}
+            for slot in ("ask", "task"):
+                key = f"default_{slot}_model"
+                if self.settings.get_str(key).lower().startswith(prefix):
+                    updates[key] = ""
+                    updates[f"default_{slot}_reasoning_effort"] = ""
+            if updates:
+                self.settings.update(updates)
+        return result
 
     def manage_settings(
         self,
@@ -1471,7 +1573,7 @@ class CodexAppServerClient:
         raise ValueError("action must be one of: 'get', 'update'.")
 
     def get_telemetry(self, limit: int = 50) -> dict[str, Any]:
-        defaults = read_codex_defaults()
+        configured = self._configured_model_defaults(read_codex_defaults())
         exe_path: str | None = None
         try:
             exe_path = self.codex_exe
@@ -1480,8 +1582,12 @@ class CodexAppServerClient:
         snap = self.telemetry.get_snapshot(
             limit=limit,
             defaults={
-                "default_model": defaults.get("default_model"),
-                "default_reasoning_effort": defaults.get("default_reasoning_effort"),
+                "default_model": configured["configured_default_model"],
+                "default_reasoning_effort": configured["configured_default_reasoning_effort"],
+                "default_ask_model": configured["configured_ask_model"],
+                "default_ask_reasoning_effort": configured["configured_ask_reasoning_effort"],
+                "default_task_model": configured["configured_task_model"],
+                "default_task_reasoning_effort": configured["configured_task_reasoning_effort"],
                 "codex_exe": exe_path,
             },
         )
