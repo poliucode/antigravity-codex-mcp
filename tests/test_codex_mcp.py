@@ -1125,6 +1125,46 @@ class TestAppServerClient(unittest.TestCase):
         self.assertFalse(report["external_proxy"])
         self.assertEqual(report["auth_mode"], "chatgpt_official")
 
+    def test_doctor_warns_on_mcp_config_disabled_or_filtered_codex_tools(self) -> None:
+        root = Path(self.tmp)
+        dist = root / "ui" / "dist"
+        dist.mkdir(parents=True)
+        for name in ("sidebar", "dashboard"):
+            (dist / f"{name}.html").write_bytes(b"bundle")
+        blocked_path = root / "global" / "mcp_config.json"
+        omitted_path = root / "project" / "mcp_config.json"
+        for path, entry in (
+            (blocked_path, {"disabledTools": ["codex_start_task"], "env": {"SECRET_TOKEN": "topsecret"}}),
+            (omitted_path, {"disabled": True, "enabledTools": ["codex_list_models"]}),
+        ):
+            path.parent.mkdir()
+            path.write_text(json.dumps({"mcpServers": {"codex": entry, "other": {"disabled": True}}}), encoding="utf-8")
+
+        models = {
+            "user_agent": "codex/test", "account": {"type": "chatgpt"},
+            "configured_default_model": None, "configured_default_reasoning_effort": None,
+            "models": [],
+        }
+        with (
+            mock.patch.object(codex_mcp_client, "_PROJECT_ROOT", root),
+            mock.patch.object(self.client, "ensure_started"),
+            mock.patch.object(self.client, "list_models", return_value=models),
+        ):
+            report = self.client.run_doctor(mcp_config_paths=[blocked_path, omitted_path, blocked_path])
+            clean_report = self.client.run_doctor(mcp_config_paths=[root / "missing.json"])
+
+        self.assertTrue(report["ok"])
+        blocked, disabled, omitted = report["warnings"]
+        self.assertIn(str(blocked_path.resolve()), blocked)
+        self.assertIn("disabledTools blocks codex_start_task", blocked)
+        self.assertIn(str(omitted_path.resolve()), disabled)
+        self.assertIn("disabled: true", disabled)
+        self.assertIn(str(omitted_path.resolve()), omitted)
+        self.assertIn("enabledTools omits codex_ask, codex_run_task, codex_start_task", omitted)
+        self.assertNotIn("topsecret", json.dumps(report))
+        self.assertTrue(clean_report["ok"])
+        self.assertEqual(clean_report["warnings"], [])
+
     def test_idle_timeout_extends_on_activity_and_reports_thread_id(self) -> None:
         from codex_mcp.client import _resolve_timeout
 
@@ -1220,6 +1260,26 @@ class TestAppServerClient(unittest.TestCase):
 
 
 class TestMcpFramingAndApps(unittest.TestCase):
+    def test_all_mcp_tools_explicitly_declare_closed_world_hint_by_default(self) -> None:
+        self.assertEqual(len(run_server.TOOLS), 17)
+        for tool in run_server.TOOLS:
+            with self.subTest(tool=tool["name"]):
+                annotations = tool["annotations"]
+                self.assertIsInstance(annotations, dict)
+                self.assertIn("openWorldHint", annotations)
+                self.assertIs(annotations["openWorldHint"], False)
+
+        open_world_tools = {"codex_ask", "codex_run_task", "codex_start_task", "codex_app_providers"}
+        client = mock.Mock(spec=codex_mcp_client.CodexAppServerClient)
+        with mock.patch.dict(os.environ, {"CODEX_OPEN_WORLD_HINT": "1"}):
+            tools = run_server.handle_message(client, {"method": "tools/list"})["tools"]
+
+        self.assertEqual(len(tools), 17)
+        self.assertEqual({tool["name"] for tool in tools if tool["annotations"]["openWorldHint"] is True}, open_world_tools)
+        for tool in tools:
+            with self.subTest(tool=tool["name"]):
+                self.assertIs(tool["annotations"]["openWorldHint"], tool["name"] in open_world_tools)
+
     def test_ui_sources_forbid_native_modal_dialogs(self) -> None:
         sources = sorted((MCP_DIR / "ui" / "src").glob("*.ts"))
         self.assertTrue(sources)

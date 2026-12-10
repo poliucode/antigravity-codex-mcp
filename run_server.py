@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -48,348 +49,358 @@ RESOURCES: list[dict[str, Any]] = [
     },
 ]
 
-TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "codex_list_models",
-        "description": (
-            "List locally available Official OpenAI Codex models plus enabled third-party/relay "
-            "provider models (namespaced as `<provider_id>/<model_id>`, e.g. `deepseek/deepseek-reasoner`), "
-            "configured default model/effort, and detected codex.exe path."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-    },
-    {
-        "name": "codex_ask",
-        "description": (
-            "Ask local Official Codex or an enabled third-party/relay model (via `<provider_id>/<model_id>`, "
-            "such as `deepseek/deepseek-reasoner` or `deepseek/deepseek-chat`) a read-only question, "
-            "architectural second opinion, root-cause diagnosis, or code review (when `cwd` is provided, "
-            "third-party models also get read-only workspace inspection tools). Always returns the exact model "
-            "and reasoning effort used, plus thread_id for follow-up turns." + SYNC_HANDOFF_DESCRIPTION
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string", "minLength": 1},
-                "model": {"type": "string", "description": "Optional Official Codex model id or namespaced third-party model (e.g. gpt-6.2-sol, deepseek/deepseek-reasoner, deepseek/deepseek-chat)."},
-                "reasoning_effort": {
-                    "type": "string",
-                    "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
-                    "description": "Optional reasoning effort level.",
-                },
-                "thread_id": {"type": "string", "description": "Optional existing thread_id for multi-turn follow-up."},
-                "session_key": {"type": "string", "description": "Optional logical session tag (e.g. 'design-review') to reuse one thread across related calls in the same workspace."},
-                "cwd": {"type": "string", "description": "Optional working directory for read-only inspection."},
-                "timeout_sec": {"type": "number", "minimum": 10, "maximum": 3600, "default": 600, "description": "Idle timeout in seconds (auto-extends while Codex emits progress events)."},
-                "sync_wait_sec": SYNC_WAIT_SCHEMA.copy(),
-            },
-            "required": ["prompt"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": True,
-        },
-    },
-    {
-        "name": "codex_run_task",
-        "description": (
-            "Delegate a coding task to local Official Codex or an enabled third-party/relay model "
-            "(via `<provider_id>/<model_id>`, using built-in workspace file/command tools) sequentially in the given "
-            "workspace cwd (defaults to sandbox='workspace-write'). Returns the exact model and "
-            "reasoning effort used, thread_id, summary text, changed_files, and diff_stat." + SYNC_HANDOFF_DESCRIPTION
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string", "minLength": 1},
-                "cwd": {"type": "string", "minLength": 1, "description": "Target workspace directory path."},
-                "model": {"type": "string", "description": "Optional Official Codex model id or namespaced third-party model (e.g. gpt-6.2-sol, deepseek/deepseek-chat)."},
-                "reasoning_effort": {
-                    "type": "string",
-                    "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
-                    "description": "Optional reasoning effort level.",
-                },
-                "sandbox": {
-                    "type": "string",
-                    "enum": ["workspace-write", "read-only"],
-                    "default": "workspace-write",
-                },
-                "thread_id": {"type": "string", "description": "Optional existing thread_id for rework/follow-up."},
-                "session_key": {"type": "string", "description": "Optional logical session tag (e.g. 'auth-refactor') to reuse one thread across related calls in the same workspace."},
-                "timeout_sec": {"type": "number", "minimum": 10, "maximum": 3600, "default": 900, "description": "Idle timeout in seconds (auto-extends while Codex emits progress events)."},
-                "sync_wait_sec": SYNC_WAIT_SCHEMA.copy(),
-            },
-            "required": ["prompt", "cwd"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "openWorldHint": True,
-        },
-    },
-    {
-        "name": "codex_start_task",
-        "description": (
-            "Start a long-running local Official Codex or third-party/relay coding task asynchronously in the background. "
-            "Returns job_id immediately so progress can be polled via codex_task_status."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "prompt": {"type": "string", "minLength": 1},
-                "cwd": {"type": "string", "minLength": 1, "description": "Required for workspace-write. Optional for read-only."},
-                "model": {"type": "string"},
-                "reasoning_effort": {
-                    "type": "string",
-                    "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
-                },
-                "sandbox": {
-                    "type": "string",
-                    "enum": ["workspace-write", "read-only"],
-                    "default": "workspace-write",
-                },
-                "thread_id": {"type": "string"},
-                "session_key": {"type": "string", "description": "Optional logical session tag to reuse one thread across related calls in the same workspace."},
-                "timeout_sec": {"type": "number", "minimum": 10, "maximum": 7200, "default": 1800, "description": "Idle timeout in seconds (auto-extends while Codex emits progress events)."},
-            },
-            "required": ["prompt"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "openWorldHint": True,
-        },
-    },
-    {
-        "name": "codex_task_status",
-        "description": "Check the status, active Codex model/effort, progress, or final result of an async job.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "job_id": {"type": "string", "minLength": 1},
-                "wait_sec": {"type": "number", "minimum": 0, "maximum": MAX_SAFE_WAIT_SEC, "default": 0},
-            },
-            "required": ["job_id"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-    },
-    {
-        "name": "codex_cancel_task",
-        "description": "Cancel a running async Codex background job.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "job_id": {"type": "string", "minLength": 1},
-            },
-            "required": ["job_id"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "openWorldHint": False,
-        },
-    },
-    {
-        "name": "codex_manage_threads",
-        "description": "List active Codex/external threads, close a thread or all threads for a project, or reset the persistent app-server process.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["list", "close", "close_project", "reset"]},
-                "thread_id": {"type": "string"},
-                "project": {"type": "string", "description": "Project name used when action is 'close_project'."},
-            },
-            "required": ["action"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-    },
-    {
-        "name": "codex_open_monitor",
-        "description": "Open the full global Codex Monitor dashboard showing 5h/weekly quota, model usage, tokens, 7-day trends, and call history.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-        "_meta": {
-            "ui": {"resourceUri": DASHBOARD_URI},
-            "com.google.antigravity/ui": {
-                "entrypoints": [
-                    {"type": "global", "title": "Codex Monitor"},
-                ]
-            },
-        },
-    },
-    {
-        "name": "codex_open_status",
-        "description": (
-            "Open or focus the minimalist right-pane Codex execution status monitor showing live multi-turn "
-            "task progress and session history. Optionally pass thread_id, session_key, or project to focus a session."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "thread_id": {"type": "string", "description": "Optional Codex/external thread_id to focus in the sidebar."},
-                "session_key": {"type": "string", "description": "Optional session_key tag to focus in the sidebar."},
-                "project": {"type": "string", "description": "Optional project name to focus in the sidebar."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-        "_meta": {
-            "ui": {"resourceUri": SIDEBAR_URI},
-            "com.google.antigravity/ui": {
-                "entrypoints": [
-                    {"type": "aux_pane", "title": "Codex Status"},
-                ]
-            },
-        },
-    },
-    {
-        "name": "codex_get_telemetry",
-        "description": "App-only tool: fetch current Codex active calls, summary stats, and call history.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-        "_meta": {"ui": {"visibility": ["app"]}},
-    },
-    {
-        "name": "codex_clear_telemetry",
-        "description": "App-only tool: clear persisted Codex call telemetry history.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": True,
-            "openWorldHint": False,
-        },
-        "_meta": {"ui": {"visibility": ["app"]}},
-    },
-    {
-        "name": "codex_app_health",
-        "description": "App-only tool: inspect official local Codex protocol health, auth mode, binary path, and UI bundle status.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-        "_meta": {"ui": {"visibility": ["app"]}},
-    },
-    {
-        "name": "codex_app_quota",
-        "description": "App-only tool: fetch official 5-hour and weekly Codex subscription rate limits via account/rateLimits/read.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "force": {"type": "boolean", "default": False},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-        "_meta": {"ui": {"visibility": ["app"]}},
-    },
-    {
-        "name": "codex_app_providers",
-        "description": "App-only tool: list, save, toggle, delete, test, or fetch remote models from third-party / relay OpenAI-compatible API providers with masked API keys.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["list", "save", "delete", "toggle", "test", "fetch_models"]},
-                "provider_id": {"type": "string"},
-                "enabled": {"type": "boolean"},
-                "provider": {"type": "object"},
-            },
-            "required": ["action"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "openWorldHint": True,
-        },
-        "_meta": {"ui": {"visibility": ["app"]}},
-    },
-    {
-        "name": "codex_app_settings",
-        "description": "App-only tool: read or update extensible local CodexMCP feature toggle settings.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["get", "update"]},
-                "values": {"type": "object"},
-            },
-            "required": ["action"],
-            "additionalProperties": False,
-        },
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "openWorldHint": False,
-        },
-        "_meta": {"ui": {"visibility": ["app"]}},
-    },
-]
+def _open_world_hint_enabled() -> bool:
+    return os.environ.get("CODEX_OPEN_WORLD_HINT", "").strip().lower() in {"1", "true", "yes"}
 
-for public_name, app_name in (("codex_list_models", "codex_app_models"), ("codex_manage_threads", "codex_app_threads")):
-    public_tool = next(tool for tool in TOOLS if tool["name"] == public_name)
-    TOOLS.append({**public_tool, "name": app_name, "_meta": {"ui": {"visibility": ["app"]}}})
+
+def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
+    owh = _open_world_hint_enabled() if open_world_hint is None else bool(open_world_hint)
+    tools: list[dict[str, Any]] = [
+        {
+            "name": "codex_list_models",
+            "description": (
+                "List locally available Official OpenAI Codex models plus enabled third-party/relay "
+                "provider models (namespaced as `<provider_id>/<model_id>`, e.g. `deepseek/deepseek-reasoner`), "
+                "configured default model/effort, and detected codex.exe path."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+        },
+        {
+            "name": "codex_ask",
+            "description": (
+                "Ask local Official Codex or an enabled third-party/relay model (via `<provider_id>/<model_id>`, "
+                "such as `deepseek/deepseek-reasoner` or `deepseek/deepseek-chat`) a read-only question, "
+                "architectural second opinion, root-cause diagnosis, or code review (when `cwd` is provided, "
+                "third-party models also get read-only workspace inspection tools). Always returns the exact model "
+                "and reasoning effort used, plus thread_id for follow-up turns." + SYNC_HANDOFF_DESCRIPTION
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "minLength": 1},
+                    "model": {"type": "string", "description": "Optional Official Codex model id or namespaced third-party model (e.g. gpt-6.2-sol, deepseek/deepseek-reasoner, deepseek/deepseek-chat)."},
+                    "reasoning_effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
+                        "description": "Optional reasoning effort level.",
+                    },
+                    "thread_id": {"type": "string", "description": "Optional existing thread_id for multi-turn follow-up."},
+                    "session_key": {"type": "string", "description": "Optional logical session tag (e.g. 'design-review') to reuse one thread across related calls in the same workspace."},
+                    "cwd": {"type": "string", "description": "Optional working directory for read-only inspection."},
+                    "timeout_sec": {"type": "number", "minimum": 10, "maximum": 3600, "default": 600, "description": "Idle timeout in seconds (auto-extends while Codex emits progress events)."},
+                    "sync_wait_sec": SYNC_WAIT_SCHEMA.copy(),
+                },
+                "required": ["prompt"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": owh,
+            },
+        },
+        {
+            "name": "codex_run_task",
+            "description": (
+                "Delegate a coding task to local Official Codex or an enabled third-party/relay model "
+                "(via `<provider_id>/<model_id>`, using built-in workspace file/command tools) sequentially in the given "
+                "workspace cwd (defaults to sandbox='workspace-write'). Returns the exact model and "
+                "reasoning effort used, thread_id, summary text, changed_files, and diff_stat." + SYNC_HANDOFF_DESCRIPTION
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "minLength": 1},
+                    "cwd": {"type": "string", "minLength": 1, "description": "Target workspace directory path."},
+                    "model": {"type": "string", "description": "Optional Official Codex model id or namespaced third-party model (e.g. gpt-6.2-sol, deepseek/deepseek-chat)."},
+                    "reasoning_effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
+                        "description": "Optional reasoning effort level.",
+                    },
+                    "sandbox": {
+                        "type": "string",
+                        "enum": ["workspace-write", "read-only"],
+                        "default": "workspace-write",
+                    },
+                    "thread_id": {"type": "string", "description": "Optional existing thread_id for rework/follow-up."},
+                    "session_key": {"type": "string", "description": "Optional logical session tag (e.g. 'auth-refactor') to reuse one thread across related calls in the same workspace."},
+                    "timeout_sec": {"type": "number", "minimum": 10, "maximum": 3600, "default": 900, "description": "Idle timeout in seconds (auto-extends while Codex emits progress events)."},
+                    "sync_wait_sec": SYNC_WAIT_SCHEMA.copy(),
+                },
+                "required": ["prompt", "cwd"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "openWorldHint": owh,
+            },
+        },
+        {
+            "name": "codex_start_task",
+            "description": (
+                "Start a long-running local Official Codex or third-party/relay coding task asynchronously in the background. "
+                "Returns job_id immediately so progress can be polled via codex_task_status."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "minLength": 1},
+                    "cwd": {"type": "string", "minLength": 1, "description": "Required for workspace-write. Optional for read-only."},
+                    "model": {"type": "string"},
+                    "reasoning_effort": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "xhigh", "max", "ultra"],
+                    },
+                    "sandbox": {
+                        "type": "string",
+                        "enum": ["workspace-write", "read-only"],
+                        "default": "workspace-write",
+                    },
+                    "thread_id": {"type": "string"},
+                    "session_key": {"type": "string", "description": "Optional logical session tag to reuse one thread across related calls in the same workspace."},
+                    "timeout_sec": {"type": "number", "minimum": 10, "maximum": 7200, "default": 1800, "description": "Idle timeout in seconds (auto-extends while Codex emits progress events)."},
+                },
+                "required": ["prompt"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "openWorldHint": owh,
+            },
+        },
+        {
+            "name": "codex_task_status",
+            "description": "Check the status, active Codex model/effort, progress, or final result of an async job.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "minLength": 1},
+                    "wait_sec": {"type": "number", "minimum": 0, "maximum": MAX_SAFE_WAIT_SEC, "default": 0},
+                },
+                "required": ["job_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+        },
+        {
+            "name": "codex_cancel_task",
+            "description": "Cancel a running async Codex background job.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "minLength": 1},
+                },
+                "required": ["job_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": True,
+                "openWorldHint": False,
+            },
+        },
+        {
+            "name": "codex_manage_threads",
+            "description": "List active Codex/external threads, close a thread or all threads for a project, or reset the persistent app-server process.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "close", "close_project", "reset"]},
+                    "thread_id": {"type": "string"},
+                    "project": {"type": "string", "description": "Project name used when action is 'close_project'."},
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+        },
+        {
+            "name": "codex_open_monitor",
+            "description": "Open the full global Codex Monitor dashboard showing 5h/weekly quota, model usage, tokens, 7-day trends, and call history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+            "_meta": {
+                "ui": {"resourceUri": DASHBOARD_URI},
+                "com.google.antigravity/ui": {
+                    "entrypoints": [
+                        {"type": "global", "title": "Codex Monitor"},
+                    ]
+                },
+            },
+        },
+        {
+            "name": "codex_open_status",
+            "description": (
+                "Open or focus the minimalist right-pane Codex execution status monitor showing live multi-turn "
+                "task progress and session history. Optionally pass thread_id, session_key, or project to focus a session."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread_id": {"type": "string", "description": "Optional Codex/external thread_id to focus in the sidebar."},
+                    "session_key": {"type": "string", "description": "Optional session_key tag to focus in the sidebar."},
+                    "project": {"type": "string", "description": "Optional project name to focus in the sidebar."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+            "_meta": {
+                "ui": {"resourceUri": SIDEBAR_URI},
+                "com.google.antigravity/ui": {
+                    "entrypoints": [
+                        {"type": "aux_pane", "title": "Codex Status"},
+                    ]
+                },
+            },
+        },
+        {
+            "name": "codex_get_telemetry",
+            "description": "App-only tool: fetch current Codex active calls, summary stats, and call history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "codex_clear_telemetry",
+            "description": "App-only tool: clear persisted Codex call telemetry history.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": True,
+                "openWorldHint": False,
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "codex_app_health",
+            "description": "App-only tool: inspect official local Codex protocol health, auth mode, binary path, and UI bundle status.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "codex_app_quota",
+            "description": "App-only tool: fetch official 5-hour and weekly Codex subscription rate limits via account/rateLimits/read.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "force": {"type": "boolean", "default": False},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "codex_app_providers",
+            "description": "App-only tool: list, save, toggle, delete, test, or fetch remote models from third-party / relay OpenAI-compatible API providers with masked API keys.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "save", "delete", "toggle", "test", "fetch_models"]},
+                    "provider_id": {"type": "string"},
+                    "enabled": {"type": "boolean"},
+                    "provider": {"type": "object"},
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "openWorldHint": owh,
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+        {
+            "name": "codex_app_settings",
+            "description": "App-only tool: read or update extensible local CodexMCP feature toggle settings.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["get", "update"]},
+                    "values": {"type": "object"},
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "openWorldHint": False,
+            },
+            "_meta": {"ui": {"visibility": ["app"]}},
+        },
+    ]
+
+    for public_name, app_name in (("codex_list_models", "codex_app_models"), ("codex_manage_threads", "codex_app_threads")):
+        public_tool = next(tool for tool in tools if tool["name"] == public_name)
+        tools.append({**public_tool, "name": app_name, "_meta": {"ui": {"visibility": ["app"]}}})
+    return tools
+
+
+TOOLS: list[dict[str, Any]] = _build_tools()
 
 
 _STDOUT_LOCK = threading.Lock()
@@ -661,7 +672,7 @@ def handle_message(
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": _build_tools()}
     if method == "resources/list":
         return {"resources": RESOURCES}
     if method == "resources/read":

@@ -48,6 +48,49 @@ SESSION_TTL_SEC = 86_400
 MAX_PERSISTED_SESSIONS = 80
 
 
+def _inspect_antigravity_mcp_configs(config_paths: list[Path] | None = None) -> list[str]:
+    if config_paths is None:
+        config_paths = [
+            Path.home() / ".gemini" / "config" / "mcp_config.json",
+            Path.cwd() / ".agents" / "mcp_config.json",
+        ]
+
+    required_tools = {"codex_ask", "codex_run_task", "codex_start_task"}
+    core_tools = required_tools | {"codex_list_models", "codex_task_status", "codex_app_providers"}
+    warnings: list[str] = []
+    seen: set[Path] = set()
+    for config_path in config_paths:
+        try:
+            path = config_path.resolve()
+            if path in seen:
+                continue
+            seen.add(path)
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RuntimeError):
+            continue
+
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        entry = servers.get("codex") if isinstance(servers, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("disabled") is True:
+            warnings.append(f"{path}: codex has disabled: true.")
+
+        disabled = entry.get("disabledTools")
+        if isinstance(disabled, list) and all(isinstance(name, str) for name in disabled):
+            blocked = core_tools.intersection(disabled)
+            if blocked:
+                warnings.append(f"{path}: codex disabledTools blocks {', '.join(sorted(blocked))}.")
+
+        enabled = entry.get("enabledTools")
+        if isinstance(enabled, list) and enabled and all(isinstance(name, str) for name in enabled):
+            omitted = required_tools.difference(enabled)
+            if omitted:
+                warnings.append(f"{path}: codex enabledTools omits {', '.join(sorted(omitted))}.")
+
+    return warnings
+
+
 def _is_temp_ask_cwd(cwd: str | None) -> bool:
     if not cwd:
         return True
@@ -602,7 +645,7 @@ class CodexAppServerClient:
             "models": models,
         }
 
-    def run_doctor(self) -> dict[str, Any]:
+    def run_doctor(self, *, mcp_config_paths: list[Path] | None = None) -> dict[str, Any]:
         configured = self._configured_model_defaults(read_codex_defaults())
         allow_api_key = self._allow_api_key()
         report: dict[str, Any] = {
@@ -621,6 +664,7 @@ class CodexAppServerClient:
             "configured_default_reasoning_effort": configured["configured_default_reasoning_effort"],
             "model_count": 0,
             "ui_bundles": {},
+            "warnings": _inspect_antigravity_mcp_configs(mcp_config_paths),
         }
         errors = []
         if sys.version_info < (3, 11):

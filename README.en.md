@@ -106,6 +106,11 @@ Copy the bundled Rule and Skill into your Antigravity global config directory:
 - Rule: [examples/rules/codex-orchestrator.md](./examples/rules/codex-orchestrator.md) → `~/.gemini/config/rules/codex-orchestrator.md`
 - Skill: [examples/skills/codex-orchestration/SKILL.md](./examples/skills/codex-orchestration/SKILL.md) → `~/.gemini/config/skills/codex-orchestration/SKILL.md`
 
+### 4. Troubleshooting: `tool codex_* is not enabled for server codex`
+- **Fixed in `v3.4.1+`**: Some Antigravity permission/sandbox presets filter out MCP tools annotated with `openWorldHint: true`. Starting in `v3.4.1`, all 17 tools explicitly declare `"openWorldHint": false` by default (set `CODEX_OPEN_WORLD_HINT=1` to restore `true` on `codex_ask`, `codex_run_task`, `codex_start_task`, and `codex_app_providers` if needed).
+- **Restart & Open a New Conversation**: After upgrading, click **MCP Servers → `codex` → ⋮ → Restart** in Antigravity (or `/mcp` → `Restart` in Antigravity CLI) and start a fresh conversation so cached `tools/list` annotations reload.
+- **Inspect Config & Permissions**: Run `python run_server.py --doctor` and check `warnings` for accidental `disabled: true`, `disabledTools`, or restrictive `enabledTools` overrides in `~/.gemini/config/mcp_config.json` or `.agents/mcp_config.json`. Add `mcp(codex/*)` to your allow rules for seamless unattended execution.
+
 ---
 
 ## Development & Testing

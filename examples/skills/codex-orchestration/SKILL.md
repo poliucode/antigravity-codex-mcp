@@ -16,13 +16,14 @@ description: Playbook for Antigravity Orchestrator (Planner & Executor) to auton
 - **第三方 / 中转模型源路由（如 DeepSeek、自定义中转站）**：若 `codex_list_models` 返回了已启用的 `<provider_id>/<model_id>` 模型（例如 `deepseek/deepseek-reasoner`、`deepseek/deepseek-chat`），不仅可在 **`codex_ask`** 中用于中文深度思考、只读看代码与架构评审（传入 `cwd` 即自动开放只读工作区检索工具），也可在支持 OpenAI Function Calling (`tools`) 时直接用于 **`codex_run_task` / `codex_start_task`** 读写修改工作区文件并运行验证命令（同样复用 `ext-*` `thread_id` 与 Git 审计）。
 - **严禁盲猜不存在的模型 ID**：必须使用 `codex_list_models` 返回列表中的 `id`（或省略以使用 `configured_default_model`）。
 
-## 2. Planner 规划契约
+## 2. Planner 规划契约（Plan Mode 只读边界）
 
-当 Planner 判断某步骤适合交给 Codex 时，必须在执行计划中显式写明：
-- 调用工具：`codex_run_task`（常规同步编码，默认空闲超时 900s）、`codex_start_task`（复杂长耗时编码或 `gpt-6.2-astra` / `high` 及以上深度只读方案设计，可传 `sandbox="read-only"`，默认空闲超时 1800s）、或 `codex_ask`（常规只读分析/二审，默认空闲超时 600s）。
-- 建议的 `model` 与 `reasoning_effort`（对于复杂架构或预计思考超过 5 分钟的高推理任务，优先使用 `codex_start_task` + `codex_task_status` 异步轮询，彻底规避同步等待超时）。
-- 允许改动的目录/文件范围与禁止越界项。
-- Codex 完成后 Executor 要执行的本地验收命令（如单测、编译、lint）。
+- **Plan Mode（只读规划阶段）**：仅可调用只读工具 `codex_list_models`、`codex_ask`（`readOnlyHint: True`）以及 `codex_task_status`（若 `codex_ask` 超过同步等待转入后台）；**严禁在规划回合调用 `codex_run_task` 或写权限 `codex_start_task`**。
+- 当 Planner 判断某步骤适合交给 Codex 执行时，必须在执行计划中显式写明：
+  - 调用工具：`codex_run_task`（常规同步编码，默认空闲超时 900s）、`codex_start_task`（复杂长耗时编码或 `gpt-6.2-astra` / `high` 及以上深度只读方案设计，可传 `sandbox="read-only"`，默认空闲超时 1800s）、或 `codex_ask`（常规只读分析/二审，默认空闲超时 600s）。
+  - 建议的 `model` 与 `reasoning_effort`（对于复杂架构或预计思考超过 5 分钟的高推理任务，优先使用 `codex_start_task` + `codex_task_status` 异步轮询，彻底规避同步等待超时）。
+  - 允许改动的目录/文件范围与禁止越界项。
+  - Codex 完成后 Executor 要执行的本地验收命令（如单测、编译、lint）。
 
 ## 3. 编写高质量 Task Brief（不要倾倒对话全文）
 

@@ -187,6 +187,11 @@ python run_server.py --doctor
 
 刷新或重启 Antigravity MCP Servers 后即可生效。
 
+### 4. 常见问题排查：`tool codex_* is not enabled for server codex`
+- **已于 `v3.4.1+` 默认兼容修复**：部分安全/沙箱预设下的 Antigravity 客户端会拦截标注了 `openWorldHint: true` 的 MCP 工具；`v3.4.1+` 起全部 17 个工具默认显式声明 `"openWorldHint": false`（如需切回开放域标注可设环境变量 `CODEX_OPEN_WORLD_HINT=1`）。
+- **升级后请重启 MCP 服务与新开会话**：在 Antigravity **MCP Servers** 面板对 `codex` 点击 **⋮ → Restart**（或 CLI 中执行 `/mcp` → `Restart`）以刷新宿主缓存的 `tools/list` 注解，随后新建对话再试。
+- **检查局部过滤与权限规则**：运行 `python run_server.py --doctor` 查看 `warnings`，排查 `~/.gemini/config/mcp_config.json` 或工作区 `.agents/mcp_config.json` 中是否误配了 `disabledTools` / `enabledTools`；若希望免逐次确认自动放行 `codex` 工具调用，可在权限规则中配置 `mcp(codex/*)`。
+
 ---
 
 ## MCP 工具与资源一览
@@ -227,6 +232,7 @@ python run_server.py --doctor
 | `CODEX_SETTINGS_FILE` | `~/.gemini/config/codex-mcp-settings.json` | 自定义通用功能开关配置文件路径 |
 | `CODEX_DEFAULT_TIMEOUT_SEC` | `ask=600` / `run=900` / `start=1800` | 全局覆盖默认空闲无响应超时（秒）；Codex 持续输出推理或工具事件时会自动续期，不误杀长思考任务 |
 | `CODEX_MCP_SYNC_WAIT_SEC` | `120` | 未传 `sync_wait_sec` 时的同步等待秒数，范围 0–150 |
+| `CODEX_OPEN_WORLD_HINT` | `0`（关闭） | 设为 `1` / `true` 时恢复为 `codex_ask`、`codex_run_task`、`codex_start_task` 与 `codex_app_providers` 标注 `openWorldHint: true` |
 
 ---
 

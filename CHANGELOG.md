@@ -3,6 +3,20 @@
 本文件记录 `antigravity-codex-mcp` 的所有重要版本变更。
 <!-- 请统一使用简体中文编写更新日志，GitHub Release 工作流会自动提取对应 `## [x.y.z]` 章节作为发布说明 -->
 
+## [3.4.1] - 2026-12-10
+
+### 修复
+- **Antigravity 受限策略下核心工具报 `not enabled` 兼容问题（`run_server.py`，关闭 [#9](https://github.com/poliucode/antigravity-codex-mcp/issues/9)）**：
+  - 将 `codex_ask`、`codex_run_task`、`codex_start_task` 与 UI 专用工具 `codex_app_providers` 的 MCP `annotations.openWorldHint` 默认值显式设为 `False`（全量 17 个工具默认均显式声明 `"openWorldHint": False`），解决 Antigravity 默认/沙箱策略拦截开放域注解工具导致即便 UI 全勾选仍报错 `tool codex_* is not enabled for server codex` 的问题（保留 `CODEX_OPEN_WORLD_HINT=1` 环境变量按需恢复）。
+
+### 新增与优化
+- **`--doctor` 新增 Antigravity `mcp_config.json` 配置冲突体检（`codex_mcp/client.py`）**：
+  - 在只读零密钥接触前提下检测 `~/.gemini/config/mcp_config.json` 与当前目录 `.agents/mcp_config.json` 中 `codex` 条目的 `disabled: true`、`disabledTools` 屏蔽或 `enabledTools` 遗漏核心工具情况，并在 `warnings` 字段输出可操作提示。
+- **配置模板、Plan Mode 编排规范与排障文档升级**：
+  - 更新 [examples/mcp_config.json](./examples/mcp_config.json) 对齐 Antigravity 最新官方配置字段（`disabled` / `timeoutSeconds`）；在 [SKILL.md](./examples/skills/codex-orchestration/SKILL.md) 与 [codex-orchestrator.md](./examples/rules/codex-orchestrator.md) 中明确 Plan Mode 只读阶段与 Execution Mode 写入阶段的调用边界；在 [README.md](./README.md) 与 [README.en.md](./README.en.md) 补充重启刷新缓存、`mcp(codex/*)` 放行及 `not enabled` 排查指引。
+- **防回归单元测试（`tests/test_codex_mcp.py`）**：
+  - 新增 `test_all_mcp_tools_explicitly_declare_closed_world_hint_by_default` 与 `test_doctor_warns_on_mcp_config_disabled_or_filtered_codex_tools`。
+
 ## [3.4.0] - 2026-12-09
 
 ### 修复
