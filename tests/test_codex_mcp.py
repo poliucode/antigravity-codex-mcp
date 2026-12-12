@@ -1174,29 +1174,35 @@ class TestAppServerClient(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CODEX_DEFAULT_TIMEOUT_SEC": ""}):
             self.assertEqual(_resolve_timeout(None, 600.0), 600.0)
 
-        # Simulate active progress events keeping a short idle timeout alive, then completing cleanly.
-        orig_max = max
+        # Advance a virtual clock on queue reads, independent of CI thread scheduling.
+        now = 0.0
+        events = iter([
+            (8, {"method": "item/started", "params": {"turnId": "t1", "item": {"type": "reasoning"}}}),
+            (8, {"method": "item/completed", "params": {"turnId": "t1", "item": {
+                "type": "agentMessage", "phase": "final_answer", "text": "done",
+            }}}),
+            (0, {"method": "turn/completed", "params": {"turnId": "t1", "turn": {"id": "t1", "status": "completed"}}}),
+        ])
 
-        def _request(method: str, params: dict, timeout_sec: float = 30.0) -> dict:
-            if method == "turn/start":
-                tid = params["threadId"]
-                q = self.client._thread_queues[tid]
-
-                def _emit() -> None:
-                    time.sleep(0.08)
-                    q.put({"method": "item/started", "params": {"turnId": "t1", "item": {"type": "reasoning"}}})
-                    time.sleep(0.08)
-                    q.put({"method": "item/completed", "params": {"turnId": "t1", "item": {"type": "agentMessage", "phase": "final_answer", "text": "done"}}})
-                    q.put({"method": "turn/completed", "params": {"turnId": "t1", "turn": {"id": "t1", "status": "completed"}}})
-
-                threading.Thread(target=_emit, daemon=True).start()
-                return {"turn": {"id": "t1"}}
-            return {}
+        def read_event(timeout: float) -> dict:
+            nonlocal now
+            # Each progress event must renew the entire idle window.
+            self.assertEqual(timeout, 12.0)
+            event = next(events, None)
+            if event is None:
+                now += timeout
+                raise codex_mcp_client.Empty
+            delay, message = event
+            now += delay
+            return message
 
         with (
-            mock.patch.object(self.client, "_request", side_effect=_request),
-            mock.patch.object(codex_mcp_client, "max", create=True, side_effect=lambda a, b: b if a == 10.0 and b < 1.0 else orig_max(a, b)),
+            mock.patch.object(self.client, "_request", return_value={"turn": {"id": "t1"}}),
+            mock.patch.object(codex_mcp_client, "time", wraps=time) as clock,
+            mock.patch.object(codex_mcp_client, "Queue") as queue,
         ):
+            clock.monotonic.side_effect = lambda: now
+            queue.return_value.get.side_effect = read_event
             res = self.client._run_turn(
                 "th-idle",
                 {"model": "gpt-6.2-astra", "reasoning_effort": "high", "sandbox": "readOnly"},
@@ -1205,12 +1211,13 @@ class TestAppServerClient(unittest.TestCase):
                 "read-only",
                 "gpt-6.2-astra",
                 "high",
-                0.12,
-                time.monotonic(),
+                12.0,
+                now,
                 None,
                 None,
             )
             self.assertEqual(res["text"], "done")
+            self.assertEqual(res["duration_ms"], 16000)
 
             # Now simulate no events at all -> idle timeout error must include thread_id & last_step.
             with mock.patch.object(self.client, "_request", return_value={"turn": {"id": "t2"}}):
@@ -1223,13 +1230,14 @@ class TestAppServerClient(unittest.TestCase):
                         "read-only",
                         "gpt-6.2-astra",
                         "high",
-                        0.08,
-                        time.monotonic(),
+                        12.0,
+                        now,
                         None,
                         None,
                     )
             self.assertIn("th-stuck", str(ctx.exception))
             self.assertIn("without progress", str(ctx.exception))
+            self.assertIn("last_step=running", str(ctx.exception))
 
     def test_quota_disk_cache_and_swr_instant_return(self) -> None:
         cache_path = Path(self.tmp) / "codex-mcp-quota-cache.json"
