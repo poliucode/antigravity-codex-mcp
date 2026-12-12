@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -97,6 +98,23 @@ def _sanitize_error_text(text: str, secret: str | None = None) -> str:
     if secret and len(secret) >= 6:
         cleaned = cleaned.replace(secret, mask_api_key(secret))
     return cleaned
+
+
+def connection_identity(provider):
+    # Bind stored conversations to the account and endpoint, even if a display ID is reused.
+    secret = resolve_api_key(provider.get("api_key"))
+    fields = (provider["id"], provider["base_url"], provider.get("headers") or {}, secret)
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def command_kind(command):
+    words = str(command or "").split()
+    if not words or any(ch in str(command) for ch in "|;&\n"):
+        return "commandExecution"
+    tests = (["pytest"], ["python", "-m", "pytest"], ["python", "-m", "unittest"],
+             ["python3", "-m", "pytest"], ["python3", "-m", "unittest"], ["npm", "test"],
+             ["pnpm", "test"], ["cargo", "test"], ["go", "test"])
+    return "testing" if any(words[:len(prefix)] == prefix for prefix in tests) else "commandExecution"
 
 
 def _infer_kind(provider_id: str, base_url: str, explicit_kind: str | None = None) -> str:
@@ -506,6 +524,7 @@ class ProviderManager:
                     {
                         "id": f"{pid}/{m}",
                         "raw_id": m,
+                        "tool_mode": p.get("tool_mode") or "auto",
                         "display_name": m,
                         "description": f"{p['name']} ({p['base_url']})",
                         "provider": pid,
@@ -520,6 +539,12 @@ class ProviderManager:
         return result
 
     def resolve_route(self, model: str | None, thread_id: str | None) -> tuple[dict[str, Any], str] | None:
+        if thread_id and model:
+            bound = self.resolve_route(None, thread_id)
+            expected = bound[0]["id"] if bound else "codex"
+            requested = model.split("/", 1)[0] if "/" in model else "codex"
+            if expected != requested.lower():
+                raise ValueError("Model and thread belong to different connections.")
         if isinstance(model, str) and "/" in model:
             prefix, model_id = model.split("/", 1)
             prefix = prefix.strip().lower()
@@ -825,17 +850,25 @@ class ProviderManager:
             return {"action": "fetch_models", **res}
         raise ValueError("action must be one of: 'list', 'save', 'delete', 'toggle', 'test', 'fetch_models'.")
 
-    def get_deepseek_balance(self) -> dict[str, Any]:
-        """Query DeepSeek official `GET /user/balance` for the first enabled DeepSeek provider."""
-        target: dict[str, Any] | None = None
-        for entry in self.store.list_raw():
-            if not entry.get("enabled", True):
-                continue
-            pid = str(entry.get("id") or "")
-            base = str(entry.get("base_url") or "")
-            if _infer_kind(pid, base, entry.get("kind")) == "deepseek":
-                target = entry
-                break
+    def get_openrouter_balance(self, target):
+        """OpenRouter account credits, independent of per-key request limits."""
+        from decimal import Decimal
+        secret = resolve_api_key(target.get("api_key"))
+        req = urllib.request.Request("https://openrouter.ai/api/v1/credits",
+                                     headers=self._build_headers(secret, target.get("headers")))
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.load(resp)["data"]
+        remaining = Decimal(str(data["total_credits"])) - Decimal(str(data["total_usage"]))
+        if not remaining.is_finite():
+            raise ValueError("Missing account credits")
+        return {"available": True, "fetched_at": int(time.time()),
+                "balances": [{"currency": "USD", "total_balance": str(remaining)}]}
+
+    def get_deepseek_balance(self, target=None) -> dict[str, Any]:
+        """Read one wallet, retaining the legacy first-account default."""
+        if target is None:
+            target = next((p for p in self.store.list_raw() if p.get("enabled", True)
+                           and _infer_kind(p["id"], p["base_url"], p.get("kind")) == "deepseek"), None)
         if target is None:
             return {"available": False, "configured": False, "reason": "No enabled DeepSeek provider configured."}
 
@@ -895,6 +928,7 @@ class ProviderManager:
         timeout_sec: float = 600.0,
         progress_cb: Callable[[str, str | None, str | None, str | None, str, str | None], None] | None = None,
         milestone_cb: Callable[[str, str], None] | None = None,
+        action_cb: Callable[[str, str, str], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -917,12 +951,15 @@ class ProviderManager:
                     f"{pname} has tool_mode='read_only'; switch provider tool_mode to 'auto' or 'write_no_cmd' for workspace-write tasks."
                 )
 
+        identity = connection_identity(provider)
         prior_messages: list[dict[str, str]] = []
         if thread_id:
             with self._lock:
                 existing = self._threads.get(thread_id)
                 if existing is None:
                     raise RuntimeError(f"External provider thread '{thread_id}' is not active or has been closed.")
+                if existing.get("provider") != pid or existing.get("connection_identity") not in (None, identity):
+                    raise ValueError("Account changed. Start a new thread.")
                 prior_messages = [dict(m) for m in existing.get("messages") or []]
             tid = thread_id
         else:
@@ -997,6 +1034,7 @@ class ProviderManager:
             active_tools: list[dict[str, Any]],
         ) -> tuple[str, str, list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
             nonlocal seen_reasoning, seen_content
+            seen_reasoning = seen_content = False
             round_reasoning: list[str] = []
             round_content: list[str] = []
             round_usage: dict[str, Any] | None = None
@@ -1011,11 +1049,15 @@ class ProviderManager:
             while True:
                 try:
                     resp = _open_stream(current_msgs, current_tools, include_stream_opts)
+                    if action_cb:
+                        action_cb("processing", "Connected", "end")
                     break
                 except urllib.error.HTTPError as exc:
                     err_body = exc.read().decode("utf-8", errors="replace")
                     err_lower = err_body.lower()
                     if exc.code == 400 and include_stream_opts and "stream_options" in err_body:
+                        if action_cb:
+                            action_cb("retry", "Retry without stream options", "start")
                         include_stream_opts = False
                         continue
                     if exc.code == 400 and current_tools and ("tool" in err_lower or "function" in err_lower):
@@ -1028,6 +1070,8 @@ class ProviderManager:
                                 )
                             ) from exc
                         # read-only gracefully falls back to plain-text Q&A
+                        if action_cb:
+                            action_cb("retry", "Retry without tools", "start")
                         current_tools = []
                         current_msgs = list(base_messages)
                         continue
@@ -1055,7 +1099,9 @@ class ProviderManager:
                                     seen_reasoning = True
                                     if progress_cb:
                                         progress_cb(tid, None, namespaced_model, effort_label, "inProgress", f"{pname} reasoning")
-                                    if milestone_cb:
+                                    if action_cb:
+                                        action_cb("reasoning", f"{pname} reasoning", "start")
+                                    elif milestone_cb:
                                         milestone_cb("reasoning", f"{pname} reasoning")
                             c_val = msg.get("content")
                             if isinstance(c_val, str) and c_val:
@@ -1064,7 +1110,9 @@ class ProviderManager:
                                     seen_content = True
                                     if progress_cb:
                                         progress_cb(tid, None, namespaced_model, effort_label, "inProgress", f"streaming from {pname}")
-                                    if milestone_cb:
+                                    if action_cb:
+                                        action_cb("agentMessage", f"Streaming {model_id}", "start")
+                                    elif milestone_cb:
                                         milestone_cb("agentMessage", f"Streaming {model_id}")
                             msg_tcs = msg.get("tool_calls")
                             if isinstance(msg_tcs, list):
@@ -1114,7 +1162,9 @@ class ProviderManager:
                                 last_prog_mono = now_p
                                 if progress_cb:
                                     progress_cb(tid, None, namespaced_model, effort_label, "inProgress", f"{pname} reasoning")
-                                if milestone_cb:
+                                if action_cb:
+                                    action_cb("reasoning", f"{pname} reasoning", "start")
+                                elif milestone_cb:
                                     milestone_cb("reasoning", f"{pname} reasoning")
                             elif progress_cb and (now_p - last_prog_mono) >= 0.6:
                                 last_prog_mono = now_p
@@ -1129,7 +1179,9 @@ class ProviderManager:
                                 last_prog_mono = now_p
                                 if progress_cb:
                                     progress_cb(tid, None, namespaced_model, effort_label, "inProgress", f"streaming from {pname}")
-                                if milestone_cb:
+                                if action_cb:
+                                    action_cb("agentMessage", f"Streaming {model_id}", "start")
+                                elif milestone_cb:
                                     milestone_cb("agentMessage", f"Streaming {model_id}")
                             elif progress_cb and (now_p - last_prog_mono) >= 0.6:
                                 last_prog_mono = now_p
@@ -1216,6 +1268,12 @@ class ProviderManager:
                             m_kind = "plan"
                             m_label = f"{fn_name} (invalid args)"
                         else:
+                            if action_cb:
+                                action = {"read_file": "read", "search_files": "search", "list_dir": "search",
+                                          "run_command": command_kind(parsed_args.get("command")),
+                                          "write_file": "fileChange", "delete_file": "fileChange",
+                                          "edit_file": "fileChange"}.get(fn_name, "processing")
+                                action_cb(action, "Started " + fn_name, "start")
                             tool_output, m_kind, m_label = execute_workspace_tool(
                                 fn_name,
                                 parsed_args,
@@ -1282,6 +1340,7 @@ class ProviderManager:
             self._threads[tid] = {
                 "thread_id": tid,
                 "provider": pid,
+                "connection_identity": identity,
                 "provider_name": pname,
                 "provider_kind": pkind,
                 "model": namespaced_model,

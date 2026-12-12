@@ -17,8 +17,8 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "group": "quota",
         "label_zh": "显示 Codex 官方额度（5h / 周额度）",
         "label_en": "Show Official Codex Quota (5h / Weekly)",
-        "desc_zh": "在概览页顶部展示 OpenAI 官方订阅窗口剩余额度与重置倒计时。",
-        "desc_en": "Show official 5-hour and weekly rate-limit gauges on the Overview tab.",
+        "desc_zh": "在额度中心展示 OpenAI 官方订阅窗口剩余额度与重置倒计时。",
+        "desc_en": "Show official 5-hour and weekly rate-limit gauges in the quota center.",
     },
     {
         "key": "show_deepseek_balance",
@@ -28,7 +28,7 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "label_zh": "显示 DeepSeek 官方账户余额",
         "label_en": "Show DeepSeek Official Balance",
         "desc_zh": "通过公开 GET /user/balance 接口在额度区并排展示已启用 DeepSeek 账号余额。",
-        "desc_en": "Fetch and display account balance via GET /user/balance alongside Codex quota.",
+        "desc_en": "Fetch and display account balance via GET /user/balance for each enabled DeepSeek connection.",
     },
     {
         "key": "fresh_quota_on_open",

@@ -39,4 +39,4 @@ ${jsCode}
 }
 
 await buildSingleHtml("sidebar.ts", "Codex Status", "sidebar.html");
-await buildSingleHtml("dashboard.ts", "Codex Monitor", "dashboard.html");
+await buildSingleHtml("dashboard.ts", "Model Workbench", "dashboard.html");

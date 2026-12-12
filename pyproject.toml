@@ -17,5 +17,11 @@ Homepage = "https://github.com/poliucode/antigravity-codex-mcp"
 Repository = "https://github.com/poliucode/antigravity-codex-mcp"
 Issues = "https://github.com/poliucode/antigravity-codex-mcp/issues"
 
+[tool.setuptools]
+py-modules = ["run_server", "codex_client"]
+
 [tool.setuptools.packages.find]
-include = ["codex_mcp*"]
+include = ["codex_mcp*", "ui.dist"]
+
+[tool.setuptools.package-data]
+"ui.dist" = ["*.html"]

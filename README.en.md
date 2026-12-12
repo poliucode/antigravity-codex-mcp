@@ -16,32 +16,15 @@
 
 ---
 
-## Official Protocol Guarantee · Zero Unofficial Ban or Risk-Control Risk
+## Model workbench
 
-> [!IMPORTANT]
-> **`antigravity-codex-mcp` runs 100% on OpenAI's official local `codex app-server --stdio` protocol.**
-> It is **NOT** a reverse-engineered web wrapper, cookie harvester, OAuth hijacker, or third-party proxy pool.
+Open `codex_open_monitor` after restarting the MCP service. Connections supports Codex and OpenAI-compatible APIs. Give each account a distinct ID. Search or favorite models and select separate defaults for questions and coding tasks. Changes apply to future requests. The quota center displays subscription windows, official DeepSeek wallets, OpenRouter credits and local usage for other gateways.
 
-- **Direct Official Binary**: Spawns your locally installed official OpenAI Codex executable (`codex app-server --stdio`), the exact same JSON-RPC protocol used by the official Codex desktop app and IDE extensions.
-- **Zero Credential Access**: Never reads, extracts, or transmits cookies, session tokens, or API keys from `~/.codex`.
-- **Zero External Proxy / Zero Outbound HTTP**: This MCP server makes **zero** network requests of its own. All traffic goes directly from your local official OpenAI Codex binary to OpenAI's official servers—identical to running `codex` yourself in a terminal.
-- **Official client access**: Calls use the official client. Account restrictions remain subject to official policies, quotas, and actual usage; this project cannot guarantee exemption.
+The Codex connection uses the local app-server. External requests may send prompts and tool results to configured services. Use trusted endpoints and prefer environment references for keys.
 
-| Security Dimension | `antigravity-codex-mcp` (This Project) | Unofficial Reverse Proxies / Cookie Wrappers |
-| :--- | :--- | :--- |
-| **Underlying Protocol** | Official OpenAI `codex app-server --stdio` | Reverse-engineered web endpoints / private APIs |
-| **Credential Handling** | Never touches tokens or cookies (managed by official CLI) | Extracts & forwards ChatGPT cookies / OAuth tokens |
-| **Network Path** | Local official `codex` binary → OpenAI directly | Routed through third-party proxies / shared pools |
-| **Telemetry Storage** | Local JSONL file only (`~/.gemini/config/`), zero upload | Often logged on remote relay servers |
-| **Account Safety** | Official client; no guarantee against account restrictions | High risk of fraud detection or account suspension |
+Pass the same unique `session_key` to execution tools and `codex_open_status`. When the host cannot signal chat switches, bind a session manually. Session overrides last until restart. Explicit threads, forced defaults and explicit request models take precedence. A change of provider starts or resumes that provider's own context.
 
----
-
-## Interface Preview (v3.0 Dual-Engine Providers · DeepSeek Preset + 7-State Morphing Orb + 5h/Weekly Quota)
-
-Clean separation of concerns: the **right auxiliary pane (`codex_open_status`)** shows only active/latest task execution with a compact 36px **7-state phase-aware morphing orb**, while the **global dashboard (`codex_open_monitor`)** presents 28px mini ring quota gauges, 7-day charts with frosted tooltips, history, and thread controls—all with zero-flicker DOM diffing and automatic background sleep.
-
-### Right Auxiliary Pane (Execution-Only · 7-State Morphing Orb & Typed Step Icons)
+### Sidebar (earlier screenshot)
 ![Codex Monitor Right Sidebar](./docs/images/dashboard-sidebar.png)
 
 ### Official 5-Hour & Weekly Codex Quota (Live Official RPC · Zero LLM Tokens)
@@ -62,7 +45,7 @@ Reads live subscription rate limits directly from OpenAI's official local `codex
 
 Run **DeepSeek Official** (`https://api.deepseek.com`, `deepseek-reasoner` & `deepseek-chat`) or any OpenAI-compatible relay alongside Official Codex in strict isolation without modifying `~/.codex/config.toml`—now supporting **both read-only inspection (`codex_ask`) and full `workspace-write` coding tasks (`codex_run_task` / `codex_start_task`)** plus interactive UI model routing:
 
-- **UI Dual-Slot Default Model & Effort Routing (v3.4+)**: Pick independent default models and reasoning efforts directly in `Codex Monitor` (Overview bar & System model cards) for **Ask (`codex_ask`)** and **Coding Tasks (`codex_run_task` / `codex_start_task`)** across Official Codex and enabled third-party providers, with **Fallback** (when caller omits `model`) vs **Force** (lock new sessions to your UI choice) policies stored safely in `~/.gemini/config/codex-mcp-settings.json` without touching `~/.codex/config.toml`.
+- **UI Dual-Slot Default Model & Effort Routing (v3.4+)**: Pick independent default models and reasoning efforts directly in `Codex Monitor` (Models tab & System model cards) for **Ask (`codex_ask`)** and **Coding Tasks (`codex_run_task` / `codex_start_task`)** across Official Codex and enabled third-party providers, with **Fallback** (when caller omits `model`) vs **Force** (lock new sessions to your UI choice) policies stored safely in `~/.gemini/config/codex-mcp-settings.json` without touching `~/.codex/config.toml`.
 - **Zero-Dependency SSE Engine & Local Tool-Calling Loop (`codex_mcp/providers.py`, `codex_mcp/agent_tools.py`)**: Streams `/v1/chat/completions` (with automatic non-SSE JSON fallback), preserves DeepSeek `reasoning_content` across tool turns, compacts older tool outputs, and provides sandboxed workspace tools (`list_dir`, `read_file`, `search_files`, `write_file`, `edit_file`, `delete_file`, cancellable `run_command`) with `.git/` write protection, dangerous-command blocking, and Git change auditing.
 - **Key Isolation & Granular Tool Policies**: Stored locally in `~/.gemini/config/codex-mcp-providers.json` (raw keys or `env:VAR_NAME`), managed exclusively via `codex_app_providers` so main LLMs never see secrets. Configure per-provider `tool_mode` (`auto`, `write_no_cmd`, `read_only`, `disabled`) and `max_tool_rounds` in Monitor UI, plus global workspace-write / shell toggles via `codex_app_settings`.
 - **Autonomous Routing & Session Hygiene**: Enabled provider models appear in `codex_list_models` under `<provider_id>/<model_id>` and route across `codex_ask`, `codex_run_task`, and `codex_start_task`. MCP threads default to `ephemeral: true` (set `CODEX_PERSIST_THREADS=1` to persist) while `session_key`, project filtering, tool-call counters, and "By Thread" timeline grouping keep multi-turn work organized.
@@ -73,7 +56,7 @@ Run **DeepSeek Official** (`https://api.deepseek.com`, `deepseek-reasoner` & `de
 
 Live split-pane view during an active multi-phase Antigravity Orchestrator workflow:
 
-- **Antigravity Orchestrator + `Codex Status` Right Sidebar**: Keeps the main chat clean while the right pane tracks the 7-state particle orb, provider/model badges, `#session_key` tag, and step checklist:
+- **Antigravity Orchestrator + `Codex Status` Right Sidebar**: Keeps the main chat clean while the right pane tracks the 16-state particle orb, provider/model badges, `#session_key` tag, and step checklist:
 
 ![Real Usage Sidebar](./docs/images/real-usage-sidebar.jpg)
 

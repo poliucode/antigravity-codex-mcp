@@ -104,6 +104,20 @@ class TelemetryStore:
                 if v is not None:
                     entry[k] = v
 
+    def action(self, call_id, kind, event, step_id=None):
+        with self._lock:
+            entry = self._active.get(call_id)
+            if entry is None:
+                return
+            active = entry.setdefault("actions", {})
+            if event == "start":
+                active[step_id or "tool"] = kind
+            else:
+                active.pop(step_id or "tool", None)
+            entry["phase"] = next(reversed(active.values()), "processing")
+            entry["seq"] = entry.get("seq", 0) + 1
+            entry["event"] = event
+
     def record_step(self, call_id: str, kind: str, label: str) -> None:
         if not self.include_content:
             label = kind
@@ -112,9 +126,9 @@ class TelemetryStore:
             if entry is None:
                 return
             entry["last_activity_mono"] = time.monotonic()
-            steps: list[dict[str, str]] = entry["steps"]
+            steps = entry["steps"]
             steps.append(
-                {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "kind": kind, "label": label}
+                {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "kind": kind, "label": label, "event": entry.get("event"), "seq": entry.get("seq")}
             )
             del steps[:-12]
             entry["progress_note"] = label
@@ -147,6 +161,7 @@ class TelemetryStore:
             record: dict[str, Any] = {
                 "call_id": call_id,
                 "job_id": active.get("job_id"),
+                "workspace_id": active.get("workspace_id"),
                 "timestamp": active.get("timestamp") or now_dt.isoformat(timespec="seconds"),
                 "date": now_dt.strftime("%Y-%m-%d"),
                 "tool": active.get("tool") or "codex_ask",
@@ -222,6 +237,36 @@ class TelemetryStore:
         self._cached_records = records
         return list(records)
 
+    def sidebar(self, revision=None, workspace=None, session=None):
+        """Skip dashboard aggregates and clock-only changes on sidebar polls."""
+        import hashlib
+        def matches(row):
+            return (not session or row.get("session_key") == session) and (
+                not workspace or row.get("workspace_id") == workspace)
+        with self._lock:
+            rows = self._read_records_locked()
+            active = []
+            for row in self._active.values():
+                if matches(row):
+                    item = dict(row)
+                    item.pop("actions", None)
+                    item["steps"] = list(row["steps"])
+                    active.append(item)
+            history = []
+            for row in reversed(rows):
+                if matches(row):
+                    history.append(row)
+                    if len(history) >= (8 if session else 60):
+                        break
+        sig = hashlib.sha256(repr((workspace, session, active,
+                                   [r.get("call_id") for r in history])).encode()).hexdigest()[:20]
+        if revision == sig:
+            return {"unchanged": True, "revision": sig}
+        active.sort(key=lambda a: a.pop("last_activity_mono"), reverse=True)
+        for item in active:
+            item["elapsed_ms"] = int((time.monotonic() - item.pop("started_mono")) * 1000)
+        return {"revision": sig, "active_calls": active, "history": history}
+
     def get_snapshot(self, *, limit: int = 50, defaults: dict[str, Any] | None = None) -> dict[str, Any]:
         today = datetime.now().astimezone().date()
         today_str = today.isoformat()
@@ -235,6 +280,7 @@ class TelemetryStore:
             active_calls: list[dict[str, Any]] = []
             for entry in self._active.values():
                 snap = dict(entry)
+                snap.pop("actions", None)
                 snap["steps"] = [dict(step) for step in entry["steps"]]
                 started = snap.pop("started_mono", now_mono)
                 last_act = snap.pop("last_activity_mono", started)
@@ -247,7 +293,7 @@ class TelemetryStore:
 
         total_calls = len(records)
         success_count = 0
-        failed_count = 0
+        failed_count = cancelled_count = 0
         total_duration_ms = 0
         total_tokens = 0
         input_tokens = 0
@@ -261,6 +307,8 @@ class TelemetryStore:
             completed = rec.get("status") == "completed"
             if completed:
                 success_count += 1
+            elif rec.get("status") == "cancelled":
+                cancelled_count += 1
             else:
                 failed_count += 1
             dur = int(rec.get("duration_ms") or 0)
@@ -272,7 +320,7 @@ class TelemetryStore:
             if day_bucket is not None:
                 day_bucket["calls"] += 1
                 day_bucket["tokens"] += t_tok
-                day_bucket["failed"] += int(not completed)
+                day_bucket["failed"] += int(not completed and rec.get("status") != "cancelled")
             i_tok = int(tu.get("input_tokens") or 0)
             c_tok = int(tu.get("cached_input_tokens") or 0)
             o_tok = int(tu.get("output_tokens") or 0)
@@ -301,7 +349,7 @@ class TelemetryStore:
             bucket["calls"] += 1
             if completed:
                 bucket["completed"] += 1
-            else:
+            elif rec.get("status") != "cancelled":
                 bucket["failed"] += 1
             bucket["total_tokens"] += t_tok
             bucket["total_duration_ms"] += dur
@@ -324,6 +372,7 @@ class TelemetryStore:
                 "total_calls": total_calls,
                 "success_count": success_count,
                 "failed_count": failed_count,
+                "cancelled_count": cancelled_count,
                 "avg_duration_ms": avg_duration_ms,
                 "p95_duration_ms": p95_duration_ms,
                 "daily_7d": list(daily.values()),

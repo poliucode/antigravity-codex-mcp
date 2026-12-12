@@ -1,510 +1,278 @@
-/**
- * High-DPI 7-state phase-aware morphing particle orb (36px sidebar / 40px dashboard):
- * - idle:       Quiet slowly-drifting starlight breathing ring
- * - connecting: Compact breathing kernel with expanding sonar radar ripples
- * - thinking:   3D rotating Fibonacci neural sphere with synapse light pulses
- * - coding:     Dual inclined atomic orbital streams (Orbital Helix)
- * - executing:  High-energy kinetic core with faster spin & amber spark nodes
- * - completed:  Elastic burst -> dotted circle ring + animated center checkmark (auto-halts rAF)
- * - failed:     Damped horizontal tremor -> coral dotted ring + animated center cross (auto-halts rAF)
- *
- * Automatically pauses animation frames when document.hidden is true (0% background CPU).
- */
+import { getLang } from "./i18n.js";
+import type { TelemetryRecord } from "./shared.js";
 
-import type { CallStep } from "./shared.js";
-
-export type OrbState =
-  | "idle"
-  | "connecting"
-  | "thinking"
-  | "coding"
-  | "executing"
-  | "completed"
-  | "failed";
-
-interface Point3D {
-  x: number;
-  y: number;
-  z: number;
-  ringAngle: number;
-  orbitTrack: number;
-  orbitOffset: number;
-  radius: number;
-  phase: number;
+const N = 136,
+  TAU = 2 * Math.PI;
+const names = [
+  "idle",
+  "queued",
+  "connecting",
+  "thinking",
+  "search",
+  "read",
+  "coding",
+  "executing",
+  "testing",
+  "generating",
+  "retry",
+  "cancelling",
+  "completed",
+  "cancelled",
+  "failed",
+  "disconnected",
+  "processing",
+] as const;
+export type OrbState = (typeof names)[number];
+const colors = [
+  "7792ab",
+  "af8339",
+  "4384fb",
+  "7564ee",
+  "108ca8",
+  "11959a",
+  "326fe5",
+  "d77927",
+  "a265e9",
+  "118f73",
+  "b87b23",
+  "a57542",
+  "09986d",
+  "758391",
+  "db4a5f",
+  "9a7581",
+  "4384fb",
+];
+const zh = [
+  "空闲",
+  "排队",
+  "连接",
+  "思考",
+  "检索",
+  "读取文件",
+  "修改代码",
+  "执行命令",
+  "运行测试",
+  "生成回答",
+  "等待重试",
+  "取消中",
+  "已完成",
+  "已取消",
+  "失败",
+  "连接中断",
+  "处理中",
+];
+const en = [
+  "Idle",
+  "Queued",
+  "Connecting",
+  "Thinking",
+  "Searching",
+  "Reading",
+  "Editing",
+  "Running command",
+  "Testing",
+  "Generating",
+  "Retry pending",
+  "Cancelling",
+  "Completed",
+  "Cancelled",
+  "Failed",
+  "Disconnected",
+  "Processing",
+];
+export function phaseBadgeLabel(state: OrbState) {
+  return (getLang() === "zh" ? zh : en)[names.indexOf(state)];
 }
-
-interface ProjectedPoint {
-  x: number;
-  y: number;
-  z: number;
-  rx: number;
-  ry: number;
-  rz: number;
-  r: number;
-  idx: number;
+export function phaseColor(state: OrbState) {
+  return "#" + colors[names.indexOf(state)];
 }
-
-export function resolveOrbPhase(
-  isRunning: boolean,
-  status?: string,
-  steps?: CallStep[],
-): OrbState {
-  if (!isRunning) {
-    if (!status) return "idle";
-    return status === "completed" ? "completed" : "failed";
-  }
-  const latest = steps?.length ? steps[steps.length - 1] : null;
-  if (!latest) return "connecting";
-  switch (latest.kind) {
-    case "fileChange":
-      return "coding";
-    case "commandExecution":
-      return "executing";
-    case "reasoning":
-    case "plan":
-    case "webSearch":
-    case "mcpToolCall":
-    case "dynamicToolCall":
-    case "agentMessage":
+export function phaseTitle(state: OrbState, time: string) {
+  return [phaseBadgeLabel(state), time].filter(Boolean).join(" · ");
+}
+export function resolveOrbPhase(running: boolean, row?: TelemetryRecord): OrbState {
+  if (!row) return "idle";
+  if (!running) return row.status === "completed" ? "completed" : row.status === "cancelled" ? "cancelled" : "failed";
+  if (row.cancelling) return "cancelling";
+  const actions: Record<string, OrbState> = {
+    fileChange: "coding",
+    commandExecution: "executing",
+    agentMessage: "generating",
+    webSearch: "search",
+    reasoning: "thinking",
+    search: "search",
+    read: "read",
+    queued: "queued",
+    connecting: "connecting",
+    testing: "testing",
+    retry: "retry",
+    generating: "generating",
+  };
+  return actions[row.phase || ""] || "processing";
+}
+function pos(k: number, i: number, t: number) {
+  const u = i / N,
+    a = TAU * u,
+    b = i * 2.39996,
+    tau = t * 1.4,
+    v = 2 * u - 1,
+    r = Math.sqrt(1 - v * v),
+    s = Math.sin,
+    c = Math.cos,
+    side = i % 2 ? 1 : -1;
+  let x = c(b + tau) * r,
+    y = v,
+    z = s(b + tau) * r,
+    xx = x,
+    yy = y;
+  const turn = (p: number, o = 0.63) => [c(p), s(p) * o, s(p) * 0.75];
+  if (k > 0 && k < 11 && i % 4 === 0 && k !== 3 && k !== 4) return [x * 0.98, y * 0.98, z * 0.25 - 0.81];
+  switch (k) {
+    case 0:
+      return turn(a + t * 0.3, 0.38 + 0.09 * s(t));
+    case 1:
+      return turn(a + Math.floor(u * 4) * 0.14 + t * 0.44, 0.86);
+    case 2: {
+      let f = (t * 0.55 + (i % 3) / 3) % 1;
+      return [(f * 0.78 + 0.26) * c(a), (f * 0.78 + 0.26) * s(a), 0.7 - f];
+    }
+    case 3:
+      return [x, y * 0.92 - z * 0.39, z * 0.92 + y * 0.39];
+    case 4:
+      if (i % 3 === 1) {
+        yy = 0.82 * s(t * 2.6);
+        return [v * Math.sqrt(1 - yy * yy), yy, 1];
+      }
+      return [x, y, z - 0.25];
+    case 5:
+      return [v * 0.86, ((i % 5) - 2) * 0.29 + s(a * 1.5 + tau) * 0.13, c(a + tau)];
+    case 6: {
+      let p = v * 4.7 + t * 2.6;
+      xx = 0.65 * c(p) * side;
+      yy = v * 0.94;
+      return [xx * 0.87 + yy * 0.5, -xx * 0.5 + yy * 0.87, s(p) * side];
+    }
+    case 7: {
+      const p = a + side * t * 2.8;
+      return [0.72 * c(p) - 0.32 * s(p) * side, 0.65 * c(p) * side + 0.4 * s(p), s(p)];
+    }
+    case 8: {
+      let seg = Math.floor(u * 8),
+        p = ((seg + (u * 8 - seg) * 0.79) * TAU) / 8;
+      return [0.84 * c(p), 0.84 * s(p), s(seg - t * 3)];
+    }
+    case 9:
+      return [v, 0.45 * s(a * 2 - t * 3) + 0.2 * c(tau + a * 5) * side, 0.75 * c(a - t)];
+    case 10:
+      return turn(a * 0.78 - t, 0.84);
+    case 11:
+      return [x * (0.5 + 0.18 * c(t * 2)), y * (0.5 + 0.18 * c(t * 2)), z];
     default:
-      return "thinking";
+      if (i < 76) {
+        let p = (i / 76) * TAU;
+        if (k === 15) p = p * 0.83 + (i >= 38 ? 0.55 : 0);
+        return [0.94 * c(p), 0.94 * s(p), -0.22];
+      }
+      const j = (i - 76) / 60,
+        w = j * 2 - 1;
+      if (k === 12)
+        return j < 0.38
+          ? [-0.48 + j * 0.88, j * 1.05 - 0.03, 1]
+          : [-0.145 + (j - 0.38) * 1.11, 0.37 - (j - 0.38) * 1.22, 1];
+      if (k === 13) return [w * 0.48, 0, 1];
+      if (k === 14) return [w * 0.39, w * 0.39 * side, 1];
+      return [side * 0.16, w * 0.42, 1];
   }
-}
-
-function generatePoints(count: number): Point3D[] {
-  const points: Point3D[] = [];
-  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < count; i++) {
-    const y = 1 - (i / (count - 1)) * 2;
-    const ringRadius = Math.sqrt(Math.max(0, 1 - y * y));
-    const theta = goldenAngle * i;
-    points.push({
-      x: Math.cos(theta) * ringRadius,
-      y,
-      z: Math.sin(theta) * ringRadius,
-      ringAngle: (i / count) * Math.PI * 2 - Math.PI / 2,
-      orbitTrack: i % 2,
-      orbitOffset: (i / count) * Math.PI * 2,
-      radius: i % 5 === 0 ? 1.55 : i % 3 === 0 ? 1.15 : 0.85,
-      phase: (i * 0.83) % (Math.PI * 2),
-    });
-  }
-  return points;
-}
-
-function easeOutCubic(x: number): number {
-  const t = Math.max(0, Math.min(1, x));
-  return 1 - (1 - t) ** 3;
 }
 
 export class ParticleOrb {
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
-  private points: Point3D[];
-  private size: number;
   private state: OrbState = "idle";
-  private prevState: OrbState = "idle";
-  private hasInitialState = false;
-  private trans = 1;
-  private iconProgress = 1;
-  private burst = 0;
-  private shake = 0;
-  private angleY = 0.8;
-  private angleX = 0.25;
-  private rafId = 0;
-  private lastTime = 0;
-  private reducedMotion: boolean;
-  private boundVisHandler: () => void;
-
-  constructor(canvas: HTMLCanvasElement, size = 38, pointCount = 26) {
-    this.canvas = canvas;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("2D canvas context unavailable");
-    this.ctx = ctx;
-    this.size = size;
-    this.points = generatePoints(pointCount);
-    this.reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    this.setupCanvas();
-    this.boundVisHandler = () => {
-      if (document.hidden) {
-        this.stopLoop();
-      } else {
-        this.schedule();
-      }
-    };
-    document.addEventListener("visibilitychange", this.boundVisHandler);
-    this.schedule();
+  private prev = 0;
+  private started = 0;
+  private last = 0;
+  private frame = 0;
+  private reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  private ctx: CanvasRenderingContext2D;
+  constructor(
+    private canvas: HTMLCanvasElement,
+    size: number,
+  ) {
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = canvas.height = Math.round(size * dpr);
+    canvas.style.width = canvas.style.height = size + "px";
+    this.ctx = canvas.getContext("2d")!;
+    const scale = canvas.width / 124;
+    this.ctx.setTransform(scale, 0, 0, scale, canvas.width / 2, canvas.height / 2);
+    document.addEventListener("visibilitychange", this.redraw);
+    this.reduce.addEventListener("change", this.redraw);
+    this.redraw();
   }
-
-  private setupCanvas(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    this.canvas.width = Math.round(this.size * dpr);
-    this.canvas.height = Math.round(this.size * dpr);
-    this.canvas.style.width = `${this.size}px`;
-    this.canvas.style.height = `${this.size}px`;
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  destroy() {
+    cancelAnimationFrame(this.frame);
+    document.removeEventListener("visibilitychange", this.redraw);
+    this.reduce.removeEventListener("change", this.redraw);
   }
-
-  public setState(next: OrbState): void {
-    if (!this.hasInitialState) {
-      this.hasInitialState = true;
-      this.state = next;
-      this.prevState = next;
-      this.trans = 1;
-      this.iconProgress = next === "completed" || next === "failed" ? 1 : 0;
-      this.burst = 0;
-      this.shake = 0;
-      this.schedule();
-      return;
-    }
-    if (this.state === next) {
-      if (!this.rafId) this.drawFrame(performance.now() / 1000, 0.016);
-      return;
-    }
-    this.prevState = this.state;
+  setState(next: OrbState) {
+    if (next === this.state) return;
+    this.prev = this.index();
     this.state = next;
-    this.trans = this.reducedMotion ? 1 : 0;
-    if (next === "completed") {
-      this.iconProgress = this.reducedMotion ? 1 : 0;
-      this.burst = this.reducedMotion ? 0 : 1;
-    } else if (next === "failed") {
-      this.iconProgress = this.reducedMotion ? 1 : 0;
-      this.shake = this.reducedMotion ? 0 : 1;
-    }
-    this.schedule();
+    this.started = performance.now();
+    this.redraw();
   }
-
-  public redraw(): void {
-    this.drawFrame(performance.now() / 1000, 0);
+  private index() {
+    return this.state === "processing" ? 2 : names.indexOf(this.state);
   }
-
-  private stopLoop(): void {
-    if (this.rafId) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
+  redraw = () => {
+    cancelAnimationFrame(this.frame);
+    if (!document.hidden) this.frame = requestAnimationFrame(this.draw);
+  };
+  private draw = (now: number) => {
+    if (document.hidden || !this.canvas.getClientRects().length) return;
+    if (now - this.last < 32 && !this.reduce.matches) {
+      this.frame = requestAnimationFrame(this.draw);
+      return;
     }
-  }
-
-  private schedule(): void {
-    if (this.rafId || document.hidden) return;
-    this.lastTime = performance.now();
-    const tick = (now: number) => {
-      this.rafId = 0;
-      if (document.hidden) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
-      this.lastTime = now;
-      const keepGoing = this.drawFrame(now / 1000, dt);
-      if (keepGoing && !this.reducedMotion) {
-        this.rafId = window.requestAnimationFrame(tick);
-      }
-    };
-    this.rafId = window.requestAnimationFrame(tick);
-  }
-
-  public destroy(): void {
-    this.stopLoop();
-    document.removeEventListener("visibilitychange", this.boundVisHandler);
-  }
-
-  private posForState(
-    st: OrbState,
-    p: Point3D,
-    t: number,
-    cx: number,
-    cy: number,
-    R: number,
-  ): Omit<ProjectedPoint, "idx"> {
-    if (st === "thinking") {
-      const cosY = Math.cos(this.angleY);
-      const sinY = Math.sin(this.angleY);
-      const cosX = Math.cos(this.angleX);
-      const sinX = Math.sin(this.angleX);
-      const w = 1 + Math.sin(t * 2.8 + p.phase) * 0.04;
-      const x1 = p.x * w * cosY - p.z * w * sinY;
-      const z1 = p.x * w * sinY + p.z * w * cosY;
-      const y2 = p.y * w * cosX - z1 * sinX;
-      const z2 = p.y * w * sinX + z1 * cosX;
-      const persp = 2.6 / (2.6 - z2);
-      return {
-        x: cx + x1 * R * persp,
-        y: cy + y2 * R * persp,
-        z: z2,
-        rx: x1,
-        ry: y2,
-        rz: z2,
-        r: p.radius * (0.56 + (z2 + 1) * 0.3),
-      };
+    this.last = now;
+    const ctx = this.ctx,
+      prev = this.prev,
+      ph = this.index();
+    const f = this.reduce.matches ? 1 : Math.min(1, Math.max(0, (now - this.started) / 470)),
+      mix = 1 - (1 - f) ** 3,
+      t = this.reduce.matches ? 1 : now / 1000,
+      col = phaseColor(this.state);
+    ctx.clearRect(-62, -62, 124, 124);
+    const pts = [];
+    for (let i = 0; i < N; i++) {
+      let b = pos(ph, i, t),
+        a = f < 1 ? pos(prev, i, t) : b;
+      pts.push(b.map((q, h) => (a[h] + (q - a[h]) * mix) * (h === 2 ? 1 : 45)));
     }
-    if (st === "coding") {
-      const dir = p.orbitTrack === 0 ? 1 : -1;
-      const a = p.orbitOffset + t * 2.2 * dir;
-      const tilt = p.orbitTrack === 0 ? 0.56 : -0.56;
-      const ex = Math.cos(a) * R * 1.05;
-      const ey = Math.sin(a) * R * 0.44;
-      const x = ex * Math.cos(tilt) - ey * Math.sin(tilt);
-      const y = ex * Math.sin(tilt) + ey * Math.cos(tilt);
-      const z = Math.sin(a);
-      return { x: cx + x, y: cy + y, z, rx: x / R, ry: y / R, rz: z, r: 0.95 + (z + 1) * 0.32 };
-    }
-    if (st === "executing") {
-      const ay = this.angleY * 1.75;
-      const cosY = Math.cos(ay);
-      const sinY = Math.sin(ay);
-      const pulse = 0.92 + Math.sin(t * 6.5 + p.phase) * 0.12;
-      const x1 = p.x * pulse * cosY - p.z * pulse * sinY;
-      const z1 = p.x * pulse * sinY + p.z * pulse * cosY;
-      const y2 = p.y * pulse;
-      const persp = 2.5 / (2.5 - z1);
-      return {
-        x: cx + x1 * R * persp,
-        y: cy + y2 * R * persp,
-        z: z1,
-        rx: x1,
-        ry: y2,
-        rz: z1,
-        r: p.radius * (0.62 + (z1 + 1) * 0.32),
-      };
-    }
-    if (st === "connecting") {
-      const a = p.ringAngle + t * 0.7;
-      const kR = R * (0.48 + Math.sin(t * 3.2 + p.phase) * 0.08);
-      return { x: cx + Math.cos(a) * kR, y: cy + Math.sin(a) * kR, z: 0.2, rx: 0, ry: 0, rz: 0, r: 0.95 };
-    }
-    if (st === "idle") {
-      const a = p.ringAngle + t * 0.12;
-      const breath = R * (0.94 + Math.sin(t * 1.4 + p.ringAngle * 2) * 0.03);
-      return { x: cx + Math.cos(a) * breath, y: cy + Math.sin(a) * breath, z: 0, rx: 0, ry: 0, rz: 0, r: 0.85 };
-    }
-    const burstScale = st === "completed" ? 1 + Math.sin(this.burst * Math.PI) * 0.14 : 1;
-    const shakeX = st === "failed" ? Math.sin(this.shake * Math.PI * 4) * this.shake * 2.4 : 0;
-    const ringR = R * 0.98 * burstScale;
-    return {
-      x: cx + shakeX + Math.cos(p.ringAngle) * ringR,
-      y: cy + Math.sin(p.ringAngle) * ringR,
-      z: 0,
-      rx: 0,
-      ry: 0,
-      rz: 0,
-      r: 0.92,
-    };
-  }
-
-  private resolvePalette(): { main: string; acc: string; line: string } {
-    const isDark = document.documentElement.dataset.theme === "dark";
-    if (this.state === "failed") {
-      return isDark
-        ? { main: "248,113,113", acc: "252,165,165", line: "248,113,113" }
-        : { main: "220,38,38", acc: "239,68,68", line: "220,38,38" };
-    }
-    if (this.state === "completed") {
-      return isDark
-        ? { main: "148,163,184", acc: "52,211,153", line: "148,163,184" }
-        : { main: "100,116,139", acc: "5,150,105", line: "148,163,184" };
-    }
-    if (this.state === "executing") {
-      return isDark
-        ? { main: "226,232,240", acc: "251,191,36", line: "148,163,184" }
-        : { main: "30,41,59", acc: "217,119,6", line: "100,116,139" };
-    }
-    if (this.state === "coding") {
-      return isDark
-        ? { main: "226,232,240", acc: "56,189,248", line: "56,189,248" }
-        : { main: "30,41,59", acc: "2,132,199", line: "2,132,199" };
-    }
-    if (this.state === "thinking") {
-      return isDark
-        ? { main: "226,232,240", acc: "96,165,250", line: "148,163,184" }
-        : { main: "30,41,59", acc: "37,99,235", line: "100,116,139" };
-    }
-    if (this.state === "connecting") {
-      return isDark
-        ? { main: "148,163,184", acc: "96,165,250", line: "96,165,250" }
-        : { main: "71,85,105", acc: "37,99,235", line: "37,99,235" };
-    }
-    return isDark
-      ? { main: "148,163,184", acc: "148,163,184", line: "148,163,184" }
-      : { main: "148,163,184", acc: "100,116,139", line: "148,163,184" };
-  }
-
-  private drawFrame(t: number, dt: number): boolean {
-    const isDark = document.documentElement.dataset.theme === "dark";
-    if (!this.reducedMotion) {
-      this.angleY += dt * 1.1;
-      this.angleX = 0.26 + Math.sin(t * 0.85) * 0.22;
-      this.trans = Math.min(1, this.trans + dt * 2.5);
-      this.burst = Math.max(0, this.burst - dt * 2.2);
-      this.shake = Math.max(0, this.shake - dt * 2.4);
-      if (this.state === "completed" || this.state === "failed") {
-        this.iconProgress = Math.min(1, this.iconProgress + dt * 2.6);
-      }
-    } else {
-      this.trans = 1;
-      this.iconProgress = 1;
-      this.burst = 0;
-      this.shake = 0;
-    }
-
-    const ease = easeOutCubic(this.trans);
-    const ctx = this.ctx;
-    const s = this.size;
-    const cx = s / 2;
-    const cy = s / 2;
-    const R = s * 0.37;
-    const pal = this.resolvePalette();
-
-    ctx.clearRect(0, 0, s, s);
-
-    if (this.state === "connecting") {
-      for (let k = 0; k < 2; k++) {
-        const p = (t * 0.72 + k * 0.5) % 1;
-        const rr = R * (0.45 + p * 0.72);
-        ctx.strokeStyle = `rgba(${pal.acc}, ${((1 - p) * 0.45).toFixed(3)})`;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(cx, cy, rr, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
-
-    if (this.state === "completed" && this.burst > 0.01) {
-      ctx.strokeStyle = `rgba(${pal.acc}, ${(this.burst * 0.42).toFixed(3)})`;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, R * (1 + (1 - this.burst) * 0.25), 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    const rendered: ProjectedPoint[] = this.points.map((p, idx) => {
-      const cur = this.posForState(this.state, p, t, cx, cy, R);
-      if (ease >= 0.999) return { ...cur, idx };
-      const prev = this.posForState(this.prevState, p, t, cx, cy, R);
-      return {
-        x: prev.x + (cur.x - prev.x) * ease,
-        y: prev.y + (cur.y - prev.y) * ease,
-        z: prev.z + (cur.z - prev.z) * ease,
-        rx: cur.rx,
-        ry: cur.ry,
-        rz: cur.rz,
-        r: prev.r + (cur.r - prev.r) * ease,
-        idx,
-      };
-    });
-
-    if (this.state === "thinking" || this.state === "executing") {
-      const edgeMul = this.state === "thinking" ? 1 : 0.65;
-      const activeSynapse = Math.floor(t * 5) % rendered.length;
-      ctx.lineWidth = 0.6;
-      for (let i = 0; i < rendered.length; i++) {
-        const a = rendered[i];
-        for (let j = i + 1; j < rendered.length; j++) {
-          const b = rendered[j];
-          const d2 = (a.rx - b.rx) ** 2 + (a.ry - b.ry) ** 2 + (a.rz - b.rz) ** 2;
-          if (d2 > 0.64) continue;
-          const prox = 1 - Math.sqrt(d2) / 0.8;
-          const isSynapse = this.state === "thinking" && (i === activeSynapse || j === activeSynapse);
-          const alpha = prox * (isSynapse ? 0.72 : 0.3) * edgeMul * ease;
-          ctx.strokeStyle = `rgba(${isSynapse ? pal.acc : pal.line}, ${alpha.toFixed(3)})`;
+    ctx.fillStyle = col;
+    ctx.strokeStyle = col;
+    if ([3, 4, 6, 7].includes(ph)) {
+      ctx.lineWidth = 0.65;
+      for (let i = 0; i < N; i++) {
+        let p = pts[i];
+        for (let j = 1; j < 7 && i + j < N; j++) {
+          const q = pts[i + j],
+            d = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2;
+          if (d > 510) continue;
+          ctx.globalAlpha = (1 - d / 510) * 0.39;
           ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
+          ctx.moveTo(p[0], p[1]);
+          ctx.lineTo(q[0], q[1]);
           ctx.stroke();
         }
       }
-    } else if (this.state === "coding") {
-      for (const tilt of [0.56, -0.56]) {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(tilt);
-        ctx.strokeStyle = `rgba(${pal.acc}, ${(0.18 * ease).toFixed(3)})`;
-        ctx.lineWidth = 0.8;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, R * 1.05, R * 0.44, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      }
     }
-
-    rendered.sort((a, b) => a.z - b.z);
-    for (const p of rendered) {
-      const depth = (p.z + 1) / 2;
-      const isAcc =
-        (this.state === "thinking" && p.idx % 5 === 0) ||
-        (this.state === "coding" && p.idx % 4 === 0) ||
-        (this.state === "executing" && p.idx % 4 === 0) ||
-        (this.state === "connecting" && p.idx % 3 === 0);
-      const alpha =
-        this.state === "idle"
-          ? 0.25 + 0.25 * (0.5 + 0.5 * Math.sin(t * 1.6 + p.idx * 0.4))
-          : this.state === "completed" || this.state === "failed"
-            ? 0.76
-            : 0.22 + depth * 0.76;
-      if (isAcc && depth > 0.45) {
-        ctx.fillStyle = `rgba(${pal.acc}, 0.16)`;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r * 2.2, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = `rgba(${isAcc ? pal.acc : pal.main}, ${alpha.toFixed(3)})`;
+    for (let i = 0; i < N; i++) {
+      let [x, y, z] = pts[i];
+      ctx.globalAlpha = Math.max(0.14, Math.min(1, 0.59 + z * 0.39));
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r * (s / 38), 0, Math.PI * 2);
+      ctx.arc(x, y, Math.max(0.52, 1.18 + z * 0.7 + (i % 9 === 0 ? 0.32 : 0)), 0, TAU);
       ctx.fill();
     }
 
-    if (this.state === "completed" && ease > 0.4) {
-      const prog = easeOutCubic(this.iconProgress);
-      const sz = s * 0.18;
-      const p1x = cx - sz * 0.82;
-      const p1y = cy + sz * 0.05;
-      const p2x = cx - sz * 0.16;
-      const p2y = cy + sz * 0.7;
-      const p3x = cx + sz * 0.92;
-      const p3y = cy - sz * 0.65;
-      ctx.strokeStyle = isDark ? "rgba(241,245,249,0.95)" : "rgba(15,23,42,0.92)";
-      ctx.lineWidth = Math.max(1.75, s * 0.05);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(p1x, p1y);
-      if (prog <= 0.42) {
-        const k = prog / 0.42;
-        ctx.lineTo(p1x + (p2x - p1x) * k, p1y + (p2y - p1y) * k);
-      } else {
-        ctx.lineTo(p2x, p2y);
-        const k = (prog - 0.42) / 0.58;
-        ctx.lineTo(p2x + (p3x - p2x) * k, p2y + (p3y - p2y) * k);
-      }
-      ctx.stroke();
-    } else if (this.state === "failed" && ease > 0.4) {
-      const sz = s * 0.14 * easeOutCubic(this.iconProgress);
-      ctx.strokeStyle = `rgba(${pal.main}, 0.94)`;
-      ctx.lineWidth = Math.max(1.75, s * 0.05);
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.moveTo(cx - sz, cy - sz);
-      ctx.lineTo(cx + sz, cy + sz);
-      ctx.moveTo(cx + sz, cy - sz);
-      ctx.lineTo(cx - sz, cy + sz);
-      ctx.stroke();
-    } else if (this.state === "idle") {
-      ctx.fillStyle = `rgba(${pal.main}, 0.45)`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.6, s * 0.048), 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const settling =
-      this.trans < 0.995 ||
-      this.burst > 0.01 ||
-      this.shake > 0.01 ||
-      ((this.state === "completed" || this.state === "failed") && this.iconProgress < 0.995);
-    const continuous =
-      this.state === "connecting" ||
-      this.state === "thinking" ||
-      this.state === "coding" ||
-      this.state === "executing" ||
-      this.state === "idle";
-    return continuous || settling;
-  }
+    ctx.globalAlpha = 1;
+    if (!this.reduce.matches && (f < 1 || (ph > 0 && ph < 12))) this.frame = requestAnimationFrame(this.draw);
+  };
 }

@@ -36,14 +36,14 @@ RESOURCES: list[dict[str, Any]] = [
     {
         "uri": SIDEBAR_URI,
         "name": "Codex Execution Status",
-        "description": "Minimalist right-pane execution monitor showing live 4-state morphing particle orb, progress, and step checklist.",
+        "description": "Minimalist right-pane execution monitor showing session-scoped 16-state particle orb, progress, and step checklist.",
         "mimeType": MIME_MCP_APP,
         "_meta": {"ui": {"prefersBorder": False}},
     },
     {
         "uri": DASHBOARD_URI,
         "name": "Codex Monitor",
-        "description": "Full global dashboard for local official Codex quota (5h/weekly), token telemetry, 7-day trends, history, and threads.",
+        "description": "Model workbench for routing, connections, per-account quotas, usage and threads.",
         "mimeType": MIME_MCP_APP,
         "_meta": {"ui": {"prefersBorder": False}},
     },
@@ -65,7 +65,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
             ),
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {"snapshot": {"type": "boolean"}, "force": {"type":"boolean"}},
                 "additionalProperties": False,
             },
             "annotations": {
@@ -294,6 +294,10 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "sidebar": {"type": "boolean"},
+                    "revision": {"type": "string"},
+                    "session_key": {"type": "string"},
+                    "workspace_id": {"type": "string"},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
                 },
                 "additionalProperties": False,
@@ -337,10 +341,12 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
         },
         {
             "name": "codex_app_quota",
-            "description": "App-only tool: fetch official 5-hour and weekly Codex subscription rate limits via account/rateLimits/read.",
+            "description": "App-only quota snapshots for subscription windows and configured account balances.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "view": {"type": "string", "enum": ["accounts"]},
+                    "target": {"type": "string"},
                     "force": {"type": "boolean", "default": False},
                 },
                 "additionalProperties": False,
@@ -375,11 +381,11 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
         },
         {
             "name": "codex_app_settings",
-            "description": "App-only tool: read or update extensible local CodexMCP feature toggle settings.",
+            "description": "App-only settings and per-session model selection.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["get", "update"]},
+                    "action": {"type": "string", "enum": ["get", "update", "session"]},
                     "values": {"type": "object"},
                 },
                 "required": ["action"],
@@ -476,6 +482,8 @@ def _format_tool_output(tool_name: str, data: dict[str, Any]) -> str:
             if isinstance((win := data.get(key)), dict)
         ]
         header = f"[Codex Quota | {' | '.join(parts)}]" if parts else "[Codex Quota | Unavailable]"
+        if "accounts" in data:
+            header = f"[Quota center | Accounts: {len(data['accounts'])}]"
     elif tool_name == "codex_app_providers":
         if data.get("action") == "fetch_models":
             header = f"[Codex Providers Action: fetch_models | Models: {data.get('count', len(data.get('models') or []))}]"
@@ -553,6 +561,8 @@ def _call_tool(
         return requested, deadline
 
     if name in {"codex_list_models", "codex_app_models"}:
+        if args.get("snapshot"):
+            return client.workbench.catalog(bool(args.get("force")))
         return client.list_models()
     if name in {"codex_ask", "codex_run_task"}:
         requested = _validate_wait(args["sync_wait_sec"], "sync_wait_sec") if "sync_wait_sec" in args else _resolve_sync_wait(None)
@@ -618,6 +628,8 @@ def _call_tool(
             raise ValueError("Parameter 'limit' must be an integer between 1 and 200.")
         else:
             limit = raw_limit
+        if name == "codex_get_telemetry" and args.get("sidebar"):
+            return client.telemetry.sidebar(args.get("revision"), args.get("workspace_id"), args.get("session_key"))
         snapshot = client.get_telemetry(limit=limit)
         if name == "codex_open_status":
             focus = {
@@ -639,6 +651,8 @@ def _call_tool(
     if name == "codex_app_health":
         return client.run_doctor()
     if name == "codex_app_quota":
+        if args.get("view") == "accounts":
+            return client.workbench.quotas(bool(args.get("force")), args.get("target"))
         return client.get_rate_limits(force=bool(args.get("force", False)))
     if name == "codex_app_providers":
         return client.manage_providers(
@@ -648,6 +662,8 @@ def _call_tool(
             provider=args.get("provider"),
         )
     if name == "codex_app_settings":
+        if args.get("action") == "session":
+            return client.workbench.session_route(args.get("values") or {})
         return client.manage_settings(
             action=_require_str(args, "action"),
             values=args.get("values"),

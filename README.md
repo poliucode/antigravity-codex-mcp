@@ -16,37 +16,20 @@
 
 ---
 
-## 官方协议直连与使用边界
+## 模型工作台
 
-> [!IMPORTANT]
-> **本项目 100% 基于 OpenAI 官方本地客户端与官方 `codex app-server --stdio` 协议运行，绝非逆向网页版、抓包 Cookie、劫持 OAuth 或第三方中转反代。**
+运行 `codex_open_monitor` 打开工作台。更新后重启 MCP 服务并重新打开面板，宿主已加载的 HTML 不会自动替换。
 
-本项目的接入方式如下；账号是否受到限制仍取决于官方政策、配额及实际使用行为。
+1. **模型接入**支持官方 Codex 和 OpenAI 兼容服务。为不同账户建立不同连接 ID，可用环境变量引用密钥。兼容服务会收到请求内容及允许读取的工具结果。仅向可信服务授予工作区权限。
+2. **模型选择**按问答和编码设置默认值。搜索名称、连接或模型 ID，点击星标收藏。选择立即保存，已发出的任务继续使用原路由。受限制的编码模型不能选为可写任务默认值。
+3. **额度中心**分别显示 Codex 订阅窗口、DeepSeek 官方钱包和 OpenRouter 官方账户余额。模型目录缓存 5 分钟，额度缓存 60 秒。网关的调用和 Token 数来自本机保留的遥测记录。余额缺失不等于余额为零。
+4. **右侧面板**通过 `codex_open_status` 传入与执行请求相同的 `session_key`，需要时传入 `thread_id` 消除歧义。一个项目内每个聊天应使用不同的键。宿主没有提供切换信号时，可通过「跟随中」重新绑定。侧栏只在稳定的工作区和会话键可用时允许选择会话模型，重启后恢复默认。显式线程优先，其次为强制默认、显式模型、会话覆盖、任务默认。跨供应商不会自动传递对话历史。
 
-1. **纯官方二进制与官方协议**：服务端直接拉起你本机安装的 OpenAI 官方 Codex 可执行文件执行 `codex app-server --stdio`——这是 OpenAI 官方 Codex 桌面端与官方 IDE 插件自身使用的标准本地 JSON-RPC 接口。
-2. **零凭证接触**：代码**不会**读取、解析或上传 `~/.codex` 中的任何 Cookie、Session 或 Token；所有登录与鉴权完全交由 OpenAI 官方客户端自身维护。
-3. **零外部网络请求、零第三方中转**：本 MCP 服务本身不发起任何对外 HTTP 请求，不伪造请求头，也不经过任何中转服务器；网络通信 100% 由官方 `codex` 进程直连 OpenAI 官方服务，**与你在终端中正常使用官方 `codex` 完全等价**。
-4. **遥测数据仅存本机**：所有调用统计仅保存在本机 `~/.gemini/config/codex-mcp-telemetry.jsonl`，不上传任何第三方。
+官方连接通过本机 `codex app-server --stdio` 调用。外部模型、目录与额度查询可能直接访问配置的远端 API。遥测默认保存在 `~/.gemini/config/codex-mcp-telemetry.jsonl`。请遵守各供应商的使用条款。
 
-| 安全维度 | 本项目 (`antigravity-codex-mcp`) | 常见非官方反代 / Cookie 逆向工具 |
-| :--- | :--- | :--- |
-| **底层协议** | OpenAI 官方 `codex app-server --stdio` | 逆向网页接口 / 非公开私有 API |
-| **凭证处理** | 不接触任何凭证，完全由官方 CLI 管理 | 提取并转发 ChatGPT Cookie / OAuth Token |
-| **网络链路** | 本机官方 `codex` 进程直连 OpenAI | 经由第三方代理服务器 / 共享号池 |
-| **遥测隐私** | 仅存本机 JSONL 文件，零外传 | 常在远程中转端留存请求日志 |
-| **账号安全性** | 使用官方客户端；不保证账号不会受到限制 | 高风控，极易触发异常风控或封号 |
+### 右侧会话面板
 
-> 提示：使用时应遵循 OpenAI 官方条款与配额；本项目无法保证免受风控或账号限制；如果你有超高频自动化批处理需求，希望使用更高的按量配额上限，可设置环境变量 `CODEX_ALLOW_API_KEY=1` 切换为官方 API Key 计费模式。
-
----
-
-## 界面预览（v3.0 双引擎架构 · 模型源路由 + DeepSeek 支持 + 7 态物理变形粒子球）
-
-右侧辅助面板与左侧全局视图**职责彻底分离**，聊天对话内零卡片干扰、同时精简模型返回载荷节省 Token；两套视图均自动跟随宿主深/浅主题（零首帧白闪），支持一键 **`EN / 中文`** 切换。
-
-### 1. 右侧辅助面板（极简任务执行视图 · 36px 7 态变形粒子球）
-
-只保留当前 / 最近一次任务执行信息（零冗余）：根据 Codex 实时阶段自动切换 **7 种专属粒子物理动效**（等待响应声呐脉冲 / 深度思考 3D 星网 / 修改代码双轨流 / 执行测试动能核心 / 已完成弹性收敛为虚线点环+对勾 `✓` / 失败阻尼微震红环+`×`），配合按动作类型分色的线性步骤图标与一键复制回弹反馈。
+粒子球根据排队、连接、思考、检索、读取、写入、命令、测试、输出、重试、取消和结果事件变形。任务缺少阶段信号时显示「处理中」。下方为历史版本界面参考。
 
 ![Codex Monitor Right Sidebar](./docs/images/dashboard-sidebar.png)
 
@@ -76,7 +59,7 @@
 
 - **零外部依赖标准库客户端 + 本地 Tool-Calling Agent 循环（`codex_mcp/providers.py`、`codex_mcp/agent_tools.py`）**：原生支持 `/v1/chat/completions` SSE 流式与非流式 JSON 兼容响应、DeepSeek `reasoning_content` 跨轮思考链保留、历史工具输出自动折叠，以及工作区隔离工具集（只读 `list_dir` / `read_file` / `search_files` 与读写 `write_file` / `edit_file` / `delete_file` / 可中断 `run_command`），并严格保护 `.git/` 目录、拦截高危命令与接入 Git 变更审计。
 - **密钥隔离与细粒度权限控制**：配置独立保存于本机 `~/.gemini/config/codex-mcp-providers.json`（支持 `env:VAR_NAME` 环境变量引用与脱敏返回，**主大模型永不接触明文 Key**）；可在前端弹窗单独配置每个模型源的工具权限 `tool_mode`（`读写+命令` / `仅读写` / `仅只读` / `纯文本`）与最大轮次 `max_tool_rounds`，并在「系统与线程」开关中心提供全局工作区写入与命令执行总开关。
-- **全链路统一监控与会话分类管理**：所有第三方/中转调用与官方 Codex 一样进入 `TelemetryStore`，记录工具调用次数并联动 7 态粒子球；「调用历史」支持**按项目筛选**与**按会话（`thread_id`）分组折叠**；MCP 默认以临时会话（`ephemeral: true`）运行并支持 `session_key` 自动复用线程，不再向 Codex 客户端「最近」列表刷屏。
+- **全链路统一监控与会话分类管理**：所有第三方/中转调用与官方 Codex 一样进入 `TelemetryStore`，记录工具调用次数并联动 16 态粒子球；「调用历史」支持**按项目筛选**与**按会话（`thread_id`）分组折叠**；MCP 默认以临时会话（`ephemeral: true`）运行并支持 `session_key` 自动复用线程，不再向 Codex 客户端「最近」列表刷屏。
 
 ![Codex Monitor Providers](./docs/images/dashboard-providers.png)
 
@@ -84,7 +67,7 @@
 
 在 Google Antigravity Orchestrator 真实编排多阶段开发任务时，右侧 `Codex Status` 边栏与主监控视图 `Codex Monitor` 的联动实拍：
 
-- **Antigravity + 右侧 `Codex Status` 实时编排分屏**：主对话保持干净进度编排，右侧边栏紧凑展示 7 态粒子球、引擎/模型标签、会话标签（`#session_key`）与步骤时间线：
+- **Antigravity + 右侧 `Codex Status` 实时编排分屏**：主对话保持干净进度编排，右侧边栏紧凑展示 16 态粒子球、引擎/模型标签、会话标签（`#session_key`）与步骤时间线：
 
 ![Real Usage Sidebar](./docs/images/real-usage-sidebar.jpg)
 
@@ -93,7 +76,6 @@
 ![Real Usage Monitor](./docs/images/real-usage-monitor.jpg)
 
 **核心功能说明**：
-- **7 态形态变换粒子球（36px 侧栏 / 40px 大盘）**：联动 Codex 事件流自动平滑变形——`idle`（慢旋星轨呼吸环）⇄ `connecting`（声呐脉冲）⇄ `thinking`（3D 神经星网+突触闪光）⇄ `coding`（双轨粒子流）⇄ `executing`（高频动能核心）⇄ `completed`（弹性舒张收敛为虚线点环+描边 `✓`）⇄ `failed`（阻尼微震红环+`×`），后台不可见时自动休眠 0% CPU。
 - **线性图标体系与克制微动效**：统一 `1.5px` 线性 SVG 图标、刷新 360° 旋动、复制弹性变绿 `✓`、玻璃流光进度条、卡片微浮与 DOM 签名脏检查（零闪烁）。
 - **Codex 官方 5 小时额度 & 周额度**：通过 OpenAI 官方原生 `account/rateLimits/read` RPC 直接读取（60 秒缓存，零逆向），配 28px SVG 环形微仪表、重置倒计时与免费重置券统计。
 - **KPI 指标与近 7 天趋势**：近 7 天柱状图配 3 条参考虚线、纵向微渐变、自定义毛玻璃悬浮 Tooltip 与 **`调用数 / Token 量`** 切换，并与右侧卡片等高对齐。
@@ -206,7 +188,7 @@ python run_server.py --doctor
 | `codex_cancel_task` | 任务控制 | Model + App | 中断运行中的异步任务 |
 | `codex_manage_threads` | 会话管理 | Model | 查看活跃 `thread_id`（按项目分组）、关闭单个线程或整项目线程（`close_project`），或重置 `app-server` |
 | `codex_open_monitor` | Dashboard | Model + 左侧全局 | 打开完整全局 **Codex Monitor**（5h/周官方额度、KPI、7 天趋势、历史、线程管控） |
-| `codex_open_status` | Sidebar | Model + 右侧面板 | 在右侧辅助面板打开极简 **Codex Status**（仅展示当前任务执行进度与 4 态变形粒子球） |
+| `codex_open_status` | Sidebar | Model + 右侧面板 | 在右侧辅助面板打开极简 **Codex Status**（仅展示当前任务执行进度与 16 态变形粒子球） |
 | `codex_get_telemetry` | 数据拉取 | App-only | 供面板轮询实时在途调用、7 天趋势、统计与历史（零主模型 Token） |
 | `codex_clear_telemetry` | 数据清理 | App-only | 清空本地持久化遥测记录 |
 | `codex_app_health` | 健康诊断 | App-only | 供面板展示官方协议直连状态、认证模式、二进制路径与 UI 产物健康度 |

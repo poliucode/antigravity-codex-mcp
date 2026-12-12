@@ -1,8 +1,10 @@
+import {tr,balance,type Account} from "./workbench.js"
+import type {ModelListPayload} from "./shared.js"
 import { App } from "@modelcontextprotocol/ext-apps";
 import { onLangChange, t, toggleLang } from "./i18n.js";
 import { ICONS, stepKindIcon } from "./icons.js";
 import { renderLightMarkdown } from "./markdown.js";
-import { ParticleOrb, resolveOrbPhase, type OrbState } from "./particle-orb.js";
+import {phaseTitle,phaseColor,phaseBadgeLabel, ParticleOrb, resolveOrbPhase, type OrbState } from "./particle-orb.js";
 import {
   applyThemeFromContext,
   buildThreadToSessionMap,
@@ -91,7 +93,7 @@ body { padding: 10px; }
 }
 .sb-auto-btn.has-live-other .sb-auto-dot { animation: sb-pulse 1.3s ease-in-out infinite; }
 .sb-hero { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-.sb-orb { width: 38px; height: 38px; flex: none; display: grid; place-items: center; margin-top: 1px; }
+.sb-orb { width: 68px; height: 68px; flex: none; display: grid; place-items: center; margin-top: 1px; }
 .sb-info { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .sb-title-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; }
 .sb-title { font-size: 14px; font-weight: 650; color: var(--fg-text); letter-spacing: -0.01em; }
@@ -236,16 +238,22 @@ let liveCallId: string | null = null;
 let livePhase: OrbState = "idle";
 let currentCwd = "";
 let currentThreadId = "";
-let autoFollow = true;
+
 let projectFilter = "";
 let selectedSessionId = "";
 let selectedTurnCallId: string | null = null;
 let lastFocusedTopCallId = "";
-let lastPinnedCallId = "";
+
 let pendingFocusHint: FocusHint | null = null;
 let expandedPromptCallId: string | null = null;
 let expandedSummaryCallId: string | null = null;
-const knownActiveCallIds = new Set<string>();
+let pollGeneration = 0;
+let scope: { workspace_id: string; session_key: string } | null = null;
+let boundRow: TelemetryRecord | null = null;
+let disconnected = false;
+let routeGeneration = 0;
+let hostBinding = "";
+
 let pollTimer: number | null = null;
 let lastRenderSig = "";
 let lastSelectSig = "";
@@ -351,7 +359,10 @@ function buildSessionGroups(snap: TelemetrySnapshot): SessionGroup[] {
     const promptShort = promptHintRaw ? (promptHintRaw.length > 22 ? `${promptHintRaw.slice(0, 22)}…` : promptHintRaw) : "";
     const tailPart = sessionKey ? `#${sessionKey}` : promptShort || latest.model || latest.tool;
     const turnsPart = turns.length > 1 ? ` · ${t("sbTurnsCount", { n: turns.length })}` : "";
-    const label = `${prefix}${projPart} · ${tailPart}${turnsPart}`;
+    const suffix = latest.workspace_id && [...groupMap.values()].some(other=>other!==bucket&&
+      [...other.runningAsc,...other.completedDesc].some(r=>r.project===project&&r.session_key===sessionKey&&r.workspace_id!==latest.workspace_id))
+      ?" · "+latest.workspace_id.slice(0,6):""
+    const label = `${prefix}${projPart} · ${tailPart}${suffix}${turnsPart}`;
 
     groups.push({
       id: bucket.id,
@@ -386,139 +397,83 @@ function matchFocusSession(sessions: SessionGroup[], hint: FocusHint | null): Se
   const tid = (hint.thread_id || "").trim();
   const sk = (hint.session_key || "").trim();
   const proj = (hint.project || "").trim();
-  if (tid) {
-    const byThread = sessions.find((s) => s.threadId === tid || s.turns.some((x) => x.thread_id === tid));
-    if (byThread) return byThread;
-  }
-  if (sk) {
-    const bySk = sessions.find((s) => s.sessionKey === sk || s.turns.some((x) => x.session_key === sk));
-    if (bySk) return bySk;
-  }
-  if (proj) {
-    const low = proj.toLowerCase();
-    const byProj = sessions.find((s) => s.project.toLowerCase() === low);
-    if (byProj) return byProj;
-  }
-  return undefined;
+  const matching = sessions.filter(
+    (s) =>
+      (!proj || s.project.toLowerCase() === proj.toLowerCase()) &&
+      (!tid || s.turns.some((x) => x.thread_id === tid)) &&
+      (!sk || s.sessionKey === sk),
+  );
+  return matching.length === 1 ? matching[0] : undefined;
 }
 
-function resolveViewSelection(
-  visibleSessions: SessionGroup[],
-  brandNewActiveCallId: string | null,
-): { session: SessionGroup; turn: SidebarTurn; turnIdx: number } | null {
-  if (!visibleSessions.length) return null;
-
+function resolveViewSelection(sessions: SessionGroup[]) {
   if (pendingFocusHint) {
-    const matched = matchFocusSession(visibleSessions, pendingFocusHint);
-    if (matched) {
-      pendingFocusHint = null;
-      selectedSessionId = matched.id;
-      selectedTurnCallId = null;
-      lastFocusedTopCallId = matched.latest.call_id;
-      autoFollow = matched.id === visibleSessions[0].id;
-    }
-  }
-
-  if (autoFollow) {
-    let target: SessionGroup | undefined;
-    if (brandNewActiveCallId) {
-      target = visibleSessions.find((s) => s.turns.some((x) => x.call_id === brandNewActiveCallId));
-    }
-    if (!target && selectedSessionId) {
-      const current = visibleSessions.find((s) => s.id === selectedSessionId);
-      if (current && current.isRunning) {
-        // Sticky auto-follow: keep viewing current running session instead of ping-ponging across concurrent tasks
-        target = current;
-      }
-    }
-    if (!target) {
-      target = visibleSessions[0];
-    }
-    if (target.id !== selectedSessionId || target.latest.call_id !== lastFocusedTopCallId) {
-      selectedSessionId = target.id;
-      lastFocusedTopCallId = target.latest.call_id;
-      selectedTurnCallId = null;
-    }
-    const turnIdx = selectedTurnCallId
-      ? Math.max(0, target.turns.findIndex((x) => x.call_id === selectedTurnCallId))
-      : target.turns.length - 1;
-    const turn = target.turns[turnIdx] || target.latest;
-    lastPinnedCallId = turn.call_id;
-    return { session: target, turn, turnIdx };
-  }
-
-  let picked = visibleSessions.find((s) => s.id === selectedSessionId);
-  if (!picked && lastPinnedCallId) {
-    picked = visibleSessions.find((s) => s.turns.some((x) => x.call_id === lastPinnedCallId));
-  }
-  if (!picked) {
-    picked = visibleSessions[0];
-    autoFollow = true;
+    const match = matchFocusSession(sessions, pendingFocusHint);
+    if (!match) return null;
+    pendingFocusHint = null;
+    selectedSessionId = match.id;
     selectedTurnCallId = null;
   }
-  selectedSessionId = picked.id;
-  const turnIdx = selectedTurnCallId
-    ? picked.turns.findIndex((x) => x.call_id === selectedTurnCallId)
-    : picked.turns.length - 1;
-  const effectiveIdx = turnIdx >= 0 ? turnIdx : picked.turns.length - 1;
-  const turn = picked.turns[effectiveIdx] || picked.latest;
-  lastPinnedCallId = turn.call_id;
-  return { session: picked, turn, turnIdx: effectiveIdx };
-}
-
-function phaseColor(phase: OrbState): string {
-  switch (phase) {
-    case "coding":
-      return "var(--fg-info)";
-    case "executing":
-      return "var(--fg-warn)";
-    case "completed":
-      return "var(--fg-ok)";
-    case "failed":
-      return "var(--fg-err)";
-    case "connecting":
-    case "thinking":
-      return "var(--fg-accent)";
-    default:
-      return "var(--fg-muted)";
+  const session =
+    sessions.find((x) => x.id === selectedSessionId) ||
+    sessions.find((x) => x.turns.some((t) => t.call_id === lastFocusedTopCallId)) ||
+    (!selectedSessionId && sessions.length === 1 ? sessions[0] : undefined);
+  if (!session) return null;
+  selectedSessionId = session.id;
+  if (lastFocusedTopCallId !== session.latest.call_id) {
+    selectedTurnCallId = null;
+    lastFocusedTopCallId = session.latest.call_id;
   }
+  const idx = session.turns.findIndex((t) => t.call_id === selectedTurnCallId);
+  const turnIdx = idx < 0 ? session.turns.length - 1 : idx;
+  return { session, turn: session.turns[turnIdx], turnIdx };
 }
 
-function phaseBadgeLabel(phase: OrbState): string {
-  switch (phase) {
-    case "connecting":
-      return t("phaseConnecting");
-    case "thinking":
-      return t("phaseThinking");
-    case "coding":
-      return t("phaseCoding");
-    case "executing":
-      return t("phaseExecuting");
-    case "completed":
-      return t("phaseCompleted");
-    case "failed":
-      return t("phaseFailed");
-    default:
-      return t("phaseIdle");
-  }
-}
-
-function phaseTitle(phase: OrbState, elapsed: string): string {
-  switch (phase) {
-    case "connecting":
-      return t("orbWaiting", { time: elapsed });
-    case "thinking":
-      return t("orbThinking", { time: elapsed });
-    case "coding":
-      return t("orbCoding", { time: elapsed });
-    case "executing":
-      return t("orbExecuting", { time: elapsed });
-    case "completed":
-      return t("orbCompleted");
-    case "failed":
-      return t("orbFailed");
-    default:
-      return t("orbIdle");
+async function quickModel(row: TelemetryRecord) {
+  const generation = ++routeGeneration;
+  const panel = document.getElementById("sb-quick")!;
+  panel.innerHTML = tr("加载中…", "Loading…");
+  const slot = row.tool === "codex_ask" ? "ask" : "task";
+  const values = { session_key: row.session_key, workspace_id: row.workspace_id, slot };
+  const settings = (model?: string) =>
+    app.callServerTool({ name: "codex_app_settings", arguments: { action: "session", values: model === undefined ? values : { ...values, model } } });
+  try {
+    const [models, route, quotas] = await Promise.all([
+      app.callServerTool({ name: "codex_app_models", arguments: { snapshot: true } }),
+      settings(),
+      app.callServerTool({ name: "codex_app_quota", arguments: { view: "accounts" } }),
+    ]);
+    if (generation !== routeGeneration) return;
+    const data = extractStructuredPayload<ModelListPayload>(models);
+    const current = extractStructuredPayload<{ model: string }>(route)?.model;
+    const wallets = extractStructuredPayload<{ accounts: Account[] }>(quotas)?.accounts || [];
+    if (!data || route.isError) throw Error();
+    const force = data.model_override_mode === "force" && data[`ui_default_${slot}_model`];
+    panel.innerHTML = `<label>${slot === "ask" ? t("routingAsk") : t("routingTask")} · ${force ? tr("全局强制", "Forced") : tr("仅本会话后续请求", "Future session requests")}
+ <select class="input" style="width:100%" ${force ? "disabled" : ""}><option value="">${tr("继承默认", "Default")}</option>${data.models.map((m) => `<option value="${escapeHtml(m.id)}" ${(force || current) === m.id ? "selected" : ""} ${slot === "task" && m.can_write === false ? "disabled" : ""}>${escapeHtml([m.id, balance(wallets.find((a) => a.id === m.provider))].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
+ <small class="muted">${tr("服务重启后重置。显式指定的模型或线程优先。跨来源不移交历史。", "Resets on restart. Explicit threads or models take priority. No history transfer.")}</small>`;
+    const select = panel.querySelector("select")!;
+    select.onchange = async () => {
+      ++routeGeneration;
+      select.disabled = true;
+      try {
+        const saved = await settings(select.value);
+        if (saved.isError) throw Error();
+        if (panel.contains(select)) showToast(t("settingsSavedToast"));
+      } catch {
+        select.value = current || "";
+        showToast(t("toolActionFailed"));
+      } finally {
+        select.disabled = false;
+      }
+    };
+    if (data.refreshing || wallets.some((a) => a.refreshing))
+      window.setTimeout(() => {
+        if (generation === routeGeneration && !document.hidden && document.activeElement !== select)
+          void quickModel(row);
+      }, 1400);
+  } catch {
+    if (generation === routeGeneration) panel.textContent = t("toolActionFailed");
   }
 }
 
@@ -534,7 +489,7 @@ function mountShell(): void {
         <div class="sb-head-left">
           <span class="sb-head-title">${escapeHtml(t("sidebarHeader"))}</span>
           <span class="sb-badge mono tabular" id="sb-count">0</span>
-          <span class="phase-pill" id="sb-phase"></span>
+          <span class="phase-pill" role="status" id="sb-phase"></span>
         </div>
         <div class="controls">
           <button type="button" class="btn btn-subtle" id="sb-copy-thread" hidden>${ICONS.copy}<span>Thread</span></button>
@@ -562,6 +517,8 @@ function mountShell(): void {
       <div class="sb-ctx" id="sb-ctx"></div>
       <div class="sb-turn-strip" id="sb-turn-strip" hidden></div>
       <div id="sb-progress"></div>
+      <button id="sb-model" class="btn" hidden>${tr("会话模型与额度","Session model & quotas")}</button>
+      <div id="sb-quick"></div>
       <div id="sb-steps"></div>
       <div id="sb-summary"></div>
       <div id="sb-files"></div>
@@ -572,7 +529,7 @@ function mountShell(): void {
   const canvas = document.getElementById("sb-orb-canvas") as HTMLCanvasElement | null;
   if (canvas) {
     try {
-      orb = new ParticleOrb(canvas, 36, 26);
+      orb = new ParticleOrb(canvas, 68);
     } catch {
       orb = null;
     }
@@ -593,7 +550,7 @@ function renderSessionControls(
   const autoLabel = document.getElementById("sb-auto-label");
   if (!barEl || !projEl || !selectEl || !autoBtn || !autoLabel) return;
 
-  if (!allSessions.length) {
+  if (!allSessions.length && !scope && !pendingFocusHint) {
     barEl.hidden = true;
     return;
   }
@@ -618,7 +575,7 @@ function renderSessionControls(
   const optsSig = JSON.stringify(visibleSessions.map((s) => [s.id, s.label]));
   if (optsSig !== lastSelectSig) {
     lastSelectSig = optsSig;
-    selectEl.innerHTML = visibleSessions
+    selectEl.innerHTML = `<option value="" disabled>${tr("绑定当前会话","Bind session")}</option>` + visibleSessions
       .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`)
       .join("");
   }
@@ -626,32 +583,20 @@ function renderSessionControls(
     selectEl.value = activeSessionId;
   }
 
-  const otherLive = !autoFollow && visibleSessions[0]?.isRunning && visibleSessions[0].id !== activeSessionId;
-  autoBtn.classList.toggle("is-on", autoFollow);
-  autoBtn.classList.toggle("has-live-other", Boolean(otherLive));
-  autoLabel.textContent = autoFollow ? t("sbAutoFollow") : t("sbFollowLatest");
+  autoBtn.classList.toggle("is-on",Boolean(activeSessionId))
+  autoLabel.textContent=activeSessionId?tr("跟随中","Following"):tr("全部","All")
+  autoBtn.title=tr("重新选择会话","Choose another session")
 }
 
 function renderState(force = false): void {
   if (!snapshot) return;
-  const currentActiveIds = (snapshot.active_calls || []).map((c) => c.call_id).filter(Boolean);
-  let brandNewActiveCallId: string | null = null;
-  for (const cid of currentActiveIds) {
-    if (!knownActiveCallIds.has(cid)) {
-      brandNewActiveCallId = cid;
-      break;
-    }
-  }
-  knownActiveCallIds.clear();
-  for (const cid of currentActiveIds) knownActiveCallIds.add(cid);
-
   const allSessions = buildSessionGroups(snapshot);
   const projects = [...new Set(allSessions.map((s) => s.project).filter(Boolean))].sort();
   if (projectFilter && !projects.includes(projectFilter)) {
     projectFilter = "";
   }
   const visibleSessions = projectFilter ? allSessions.filter((s) => s.project === projectFilter) : allSessions;
-  const resolved = resolveViewSelection(visibleSessions, brandNewActiveCallId);
+  const resolved = resolveViewSelection(visibleSessions);
 
   const session = resolved?.session || null;
   const rec = resolved?.turn || null;
@@ -667,14 +612,14 @@ function renderState(force = false): void {
     rec && session
       ? JSON.stringify([
           isRunning,
-          autoFollow,
+
           projectFilter,
           promptExpanded,
           summaryExpanded,
           session.id,
           session.turns.map((x) => [x.call_id, x._isRunning ? "running" : x.status, x.provider]),
           rec.call_id,
-          rec.status,
+          rec.status,rec.phase,rec.seq,rec.cancelling,disconnected,
           rec.provider,
           rec.model,
           rec.reasoning_effort,
@@ -718,6 +663,13 @@ function renderState(force = false): void {
   const errEl = document.getElementById("sb-err");
   const footEl = document.getElementById("sb-foot");
 
+  const quick=document.getElementById("sb-quick")!
+  if(boundRow?.call_id!==rec?.call_id||!rec||!quick.childNodes.length){
+    ++routeGeneration
+    quick.replaceChildren()
+  }
+  boundRow=rec
+  document.getElementById("sb-model")!.hidden=!(rec?.session_key&&rec.workspace_id)
   if (!rec || !session) {
     livePhase = "idle";
     orb?.setState("idle");
@@ -737,7 +689,7 @@ function renderState(force = false): void {
     if (titleEl) titleEl.textContent = t("orbIdle");
     if (metaEl) metaEl.textContent = "";
     if (promptEl) {
-      promptEl.textContent = t("orbIdleSub");
+      promptEl.textContent = pendingFocusHint?tr("等待匹配当前聊天","Waiting for matching chat"):allSessions.length?tr("请选择要跟随的会话","Choose a session to follow"):t("orbIdleSub");
       promptEl.classList.remove("is-expanded");
     }
     if (ctxEl) ctxEl.innerHTML = "";
@@ -759,7 +711,7 @@ function renderState(force = false): void {
   if (copyBtn) copyBtn.hidden = !currentThreadId;
 
   const steps = rec.steps || [];
-  const phase = resolveOrbPhase(isRunning, rec.status, steps);
+  const phase = disconnected&&isRunning?"disconnected":resolveOrbPhase(isRunning,rec);
   const tone = phaseColor(phase);
   livePhase = phase;
   orb?.setState(phase);
@@ -783,20 +735,9 @@ function renderState(force = false): void {
     liveCallId = rec.call_id;
     liveStartMono = performance.now() - (rec.elapsed_ms || 0);
     const elapsed = formatDuration(rec.elapsed_ms || 0);
-    const pct = Math.min(92, 16 + steps.length * 14);
-    if (titleEl) titleEl.textContent = phaseTitle(phase, elapsed);
-    if (metaEl) metaEl.textContent = `${turnBadge}${pct}%`;
-    if (progEl) {
-      const ticks = 12;
-      const done = Math.max(1, Math.round((pct / 100) * ticks));
-      progEl.innerHTML = `<div class="dot-progress">
-        <div class="dot-pill shimmer-bar" style="width:${Math.max(18, Math.round(pct * 0.52))}%;background:${tone};opacity:0.94;"></div>
-        <div class="dot-ticks">${Array.from(
-          { length: ticks },
-          (_, i) => `<span class="dot-tick" style="${i < done ? `background:${tone};opacity:0.7;` : ""}"></span>`,
-        ).join("")}</div>
-      </div>`;
-    }
+    if(titleEl)titleEl.textContent=phaseTitle(phase,elapsed);
+    if(metaEl)metaEl.textContent=turnBadge+rec.model;
+    if(progEl)progEl.innerHTML=`<div class="shimmer-bar" style="height:3px;border-radius:3px;background:${tone}"></div>`;
   } else {
     liveStartMono = null;
     liveCallId = null;
@@ -804,7 +745,7 @@ function renderState(force = false): void {
     if (metaEl) metaEl.textContent = `${turnBadge}${formatDuration(rec.duration_ms)}`;
     if (progEl) {
       progEl.innerHTML = `<div class="dot-progress">
-        <div class="dot-pill ${phase === "completed" ? "is-done" : "is-failed"}" style="width:100%"></div>
+        <div class="dot-pill ${phase === "completed" ? "is-done" : phase==="cancelled"?"":"is-failed"}" style="width:100%"></div>
       </div>`;
     }
   }
@@ -855,8 +796,8 @@ function renderState(force = false): void {
       const chips = session.turns
         .map((turn, idx) => {
           const selected = turn.call_id === rec.call_id;
-          const stClass = turn._isRunning ? "st-running" : turn.status === "completed" ? "st-ok" : "st-err";
-          const stSymbol = turn._isRunning ? "●" : turn.status === "completed" ? "✓" : "×";
+          const stClass = turn._isRunning ? "st-running" : turn.status === "completed" ? "st-ok" : turn.status==="cancelled"?"":"st-err";
+          const stSymbol = turn._isRunning ? "●" : turn.status === "completed" ? "✓" : turn.status==="cancelled"?"–":"×";
           const srcPart = session.hasMixedSources ? `<span class="turn-src">${escapeHtml(shortSourceTag(turn))}</span>` : "";
           const tip = turn.prompt_preview
             ? `${t("sbTurnTitlePrefix", { n: idx + 1 })} (${shortSourceTag(turn)}): ${turn.prompt_preview}`
@@ -922,7 +863,7 @@ function renderState(force = false): void {
     const tokensText = rec.token_usage ? renderTokenBreakdown(rec.token_usage) : "";
     const leftParts = [rec.sandbox, shortCwd(rec.cwd)].filter(Boolean).join(" · ");
     const right =
-      isRunning && rec.job_id
+      isRunning && !disconnected && !rec.cancelling && rec.job_id
         ? `<button type="button" class="btn btn-danger" data-cancel="${escapeHtml(rec.job_id)}">${escapeHtml(t("cancel"))}</button>`
         : "";
     footEl.innerHTML = `
@@ -946,44 +887,67 @@ function scheduleNextPoll(): void {
   }, intervalMs);
 }
 
-async function fetchTelemetry(): Promise<void> {
+function focus(hint: FocusHint | null, workspace = "") {
+  ++pollGeneration;
+  selectedSessionId = projectFilter = lastFocusedTopCallId = "";
+  selectedTurnCallId = null;
+  pendingFocusHint = hint;
+  scope = workspace && hint?.session_key ? { workspace_id: workspace, session_key: hint.session_key } : null;
+  snapshot = { active_calls: [], history: [] } as unknown as TelemetrySnapshot;
+  renderState(true);
+  void fetchTelemetry();
+}
+function hostFocus(ctx: unknown) {
+  const data = ctx as { session_key?: string; workspace_id?: string };
+  if (typeof data?.session_key !== "string") return;
+  const key = JSON.stringify([data.workspace_id, data.session_key]);
+  if (key === hostBinding) return;
+  hostBinding = key;
+  focus({ session_key: data.session_key }, data.workspace_id);
+}
+async function fetchTelemetry() {
+  const generation = ++pollGeneration;
+  if (document.hidden) return;
   try {
-    const res = await app.callServerTool({ name: "codex_get_telemetry", arguments: { limit: 60 } });
+    const res = await app.callServerTool({
+      name: "codex_get_telemetry",
+      arguments: { sidebar: true, ...(snapshot?.revision ? { revision: snapshot.revision } : {}), ...scope },
+    });
+    if (generation !== pollGeneration) return;
     const data = extractStructuredPayload<TelemetrySnapshot>(res);
-    if (data) {
-      if (data.focus) {
-        pendingFocusHint = data.focus;
-      }
-      snapshot = data;
-      renderState();
+    if (!data || res.isError) throw Error();
+    const restored = disconnected;
+    disconnected = false;
+    if (!data.unchanged) snapshot = data;
+    if (!data.unchanged || restored) renderState(restored);
+    if (!scope && boundRow?.workspace_id && boundRow.session_key) {
+      scope = { workspace_id: boundRow.workspace_id, session_key: boundRow.session_key };
     }
   } catch {
-    // Ignore transient polling failures.
+    if (generation === pollGeneration) {
+      disconnected = true;
+      renderState(true);
+    }
   } finally {
-    scheduleNextPoll();
+    if (generation === pollGeneration) scheduleNextPoll();
   }
 }
 
 root.addEventListener("change", (event) => {
   const projSel = (event.target as HTMLElement).closest("#sb-proj-select") as HTMLSelectElement | null;
   if (projSel && snapshot) {
+    pendingFocusHint = null;
+    selectedSessionId = "";
     projectFilter = projSel.value;
-    autoFollow = true;
     selectedTurnCallId = null;
     renderState(true);
     return;
   }
   const select = (event.target as HTMLElement).closest("#sb-session-select") as HTMLSelectElement | null;
   if (!select || !snapshot) return;
-  const all = buildSessionGroups(snapshot);
-  const visible = projectFilter ? all.filter((s) => s.project === projectFilter) : all;
-  const pickedId = select.value;
-  selectedSessionId = pickedId;
+  pendingFocusHint = null;
+  selectedSessionId = select.value;
   selectedTurnCallId = null;
-  autoFollow = Boolean(visible[0] && visible[0].id === pickedId);
-  if (autoFollow && visible[0]) {
-    lastFocusedTopCallId = visible[0].latest.call_id;
-  }
   renderState(true);
 });
 
@@ -1005,30 +969,14 @@ root.addEventListener("click", async (event) => {
 
   const button = (event.target as HTMLElement).closest("button");
   if (!button) return;
-  if (button.id === "sb-auto-btn") {
-    autoFollow = true;
-    selectedTurnCallId = null;
-    if (snapshot) {
-      const all = buildSessionGroups(snapshot);
-      const visible = projectFilter ? all.filter((s) => s.project === projectFilter) : all;
-      if (visible[0]) {
-        selectedSessionId = visible[0].id;
-        lastFocusedTopCallId = visible[0].latest.call_id;
-      }
-    }
-    renderState(true);
-    return;
+  if(button.id==="sb-model"&&boundRow){
+    const panel=document.getElementById("sb-quick")!
+    if(panel.childNodes.length){++routeGeneration;panel.replaceChildren()}else void quickModel(boundRow)
+    return
   }
+  if(button.id==="sb-auto-btn"){focus(null);return}
   if (button.dataset.turnCall) {
     selectedTurnCallId = button.dataset.turnCall;
-    if (snapshot) {
-      const all = buildSessionGroups(snapshot);
-      const visible = projectFilter ? all.filter((s) => s.project === projectFilter) : all;
-      const current = visible.find((s) => s.id === selectedSessionId) || visible[0];
-      if (current && selectedTurnCallId === current.latest.call_id && current.id === visible[0]?.id) {
-        autoFollow = true;
-      }
-    }
     renderState(true);
     return;
   }
@@ -1048,8 +996,11 @@ root.addEventListener("click", async (event) => {
   if (button.dataset.cancel) {
     button.disabled = true;
     button.textContent = t("cancelling");
-    await app.callServerTool({ name: "codex_cancel_task", arguments: { job_id: button.dataset.cancel } });
-    showToast(t("cancelledToast"));
+    if(!boundRow||boundRow.job_id!==button.dataset.cancel)return
+    try{
+    const result=await app.callServerTool({name:"codex_cancel_task",arguments:{job_id:button.dataset.cancel}})
+    if(result.isError)throw Error()
+    }catch{showToast(t("toolActionFailed"));button.disabled=false}
     await fetchTelemetry();
   }
 });
@@ -1081,29 +1032,23 @@ app.ontoolinput = ({ arguments: rawArgs }) => {
     project: typeof rawArgs.project === "string" ? rawArgs.project : null,
   };
   if (hint.thread_id || hint.session_key || hint.project) {
-    pendingFocusHint = hint;
-    if (snapshot) renderState(true);
+    focus(hint);
   }
 };
 
-app.ontoolresult = (result) => {
-  const data = extractStructuredPayload<TelemetrySnapshot>(result);
-  if (data) {
-    if (data.focus) {
-      pendingFocusHint = data.focus;
-    }
-    snapshot = data;
-    renderState();
-  }
-};
+app.ontoolresult=(result)=>{
+ const hint=extractStructuredPayload<TelemetrySnapshot>(result)?.focus
+ if(hint&&!hostBinding&&!scope)focus(hint)
+ else void fetchTelemetry()
+}
 
 app.onhostcontextchanged = (ctx) => {
-  applyThemeFromContext(ctx);
+  applyThemeFromContext(ctx);hostFocus(ctx);
   orb?.redraw();
 };
 
 mountShell();
 await app.connect();
-applyThemeFromContext(app.getHostContext());
+applyThemeFromContext(app.getHostContext());hostFocus(app.getHostContext());
 orb?.redraw();
 void fetchTelemetry();

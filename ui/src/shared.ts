@@ -76,6 +76,10 @@ export interface TelemetryModelBucket {
 }
 
 export interface TelemetryRecord {
+  phase?: string;
+  cancelling?: boolean;
+  workspace_id?: string;
+  seq?: number;
   call_id: string;
   job_id?: string | null;
   timestamp: string;
@@ -105,6 +109,8 @@ export interface TelemetryRecord {
 }
 
 export interface TelemetrySnapshot {
+  revision?: string;
+  unchanged?: boolean;
   active_calls: TelemetryRecord[];
   stats: {
     today_calls: number;
@@ -141,6 +147,7 @@ export interface TelemetrySnapshot {
 }
 
 export interface ModelListPayload {
+  refreshing?:boolean; catalog_error?:string;
   configured_default_model?: string | null;
   configured_default_reasoning_effort?: string | null;
   configured_ask_model?: string | null;
@@ -158,7 +165,7 @@ export interface ModelListPayload {
   model_override_mode?: "fallback" | "force";
   models: {
     id: string;
-    raw_id?: string;
+    raw_id?: string; can_write?:boolean; tool_mode?:string;
     display_name: string;
     description: string;
     provider?: string;
@@ -358,10 +365,10 @@ export function resolveRecordProject(rec: { project?: string; cwd?: string }): s
   return base && !base.startsWith("codex-mcp-ask-") ? base : "";
 }
 
-export function makeLogicalSessionKey(rec: { project?: string; cwd?: string; session_key?: string | null }): string | null {
+export function makeLogicalSessionKey(rec: { workspace_id?:string; project?: string; cwd?: string; session_key?: string | null }): string | null {
   const sk = (rec.session_key || "").trim();
   if (!sk) return null;
-  const proj = resolveRecordProject(rec) || "_";
+  const proj = rec.workspace_id || rec.cwd || resolveRecordProject(rec) || "_";
   return `sess:${proj}:${sk}`;
 }
 

@@ -1,8 +1,9 @@
+import {tr,accountsHTML,modelRows,type Account} from "./workbench.js";
 import { App } from "@modelcontextprotocol/ext-apps";
 import { onLangChange, t, toggleLang } from "./i18n.js";
 import { ICONS, stepKindIcon } from "./icons.js";
 import { renderLightMarkdown } from "./markdown.js";
-import { ParticleOrb, resolveOrbPhase, type OrbState } from "./particle-orb.js";
+import {phaseTitle,phaseColor,phaseBadgeLabel, ParticleOrb, resolveOrbPhase, type OrbState } from "./particle-orb.js";
 import {
   applyThemeFromContext,
   buildThreadToSessionMap,
@@ -55,7 +56,15 @@ body { padding: clamp(10px, 2vw, 20px); }
 .topbar-inner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 15px; }
 .brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: -0.01em; }
 .topbar-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 15px; border-top: 1px solid var(--fg-border); overflow-x: auto; }
-.nav-tabs { display: flex; gap: 18px; }
+.nav-tabs { display:flex; gap:16px; flex-wrap:wrap; }
+.picker-row {display:flex; gap:8px;align-items:center; margin:6px 0}
+.picker-row [data-pick]{min-width:0;flex:1; text-align:left; background:var(--fg-surface-2);color:inherit; border:1px solid var(--fg-border);padding:12px;border-radius:12px;cursor:pointer;overflow-wrap:anywhere}
+.picker-row [data-pick]:hover,.picker-row [data-pick][aria-pressed=true]{border-color:var(--fg-accent);background:color-mix(in srgb,var(--fg-accent) 9%,transparent)}
+.picker-row [disabled]{opacity:.58;cursor:not-allowed}
+.picker-row .muted{margin-top:5px}
+#wallets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));gap:12px}
+#model-search{min-width:0;flex:1}
+
 .nav-tab {
   position: relative; display: inline-flex; align-items: center; gap: 6px;
   padding: 9px 2px; border: 0; background: transparent;
@@ -111,7 +120,7 @@ body { padding: clamp(10px, 2vw, 20px); }
 .orb-hero { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; padding: 14px 15px; min-width: 0; overflow: hidden; }
 #orb-progress, #orb-steps { min-width: 0; overflow: hidden; }
 .orb-hero-top { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
-.orb-canvas-wrap { width: 42px; height: 42px; flex: none; display: grid; place-items: center; }
+.orb-canvas-wrap { width: 76px; height: 76px; flex: none; display: grid; place-items: center; }
 .orb-head-info { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .orb-title-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .orb-title-left { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
@@ -373,7 +382,7 @@ body { padding: clamp(10px, 2vw, 20px); }
 .check-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--fg-muted); cursor: pointer; user-select: none; }
 `;
 
-type Tab = "overview" | "providers" | "timeline" | "system";
+type Tab = "models" | "quota" | "overview" | "providers" | "timeline" | "system";
 type TypeFilter = "all" | "task" | "ask" | "failed" | "files";
 type ProviderFilter = "all" | "official" | "deepseek" | "relay";
 type HistoryView = "flat" | "grouped";
@@ -392,7 +401,39 @@ let typeFilter: TypeFilter = "all";
 let autoRefresh = true;
 let snapshot: TelemetrySnapshot | null = null;
 let healthData: HealthPayload | null = null;
-let quotaData: QuotaPayload | null = null;
+let quotaData: (QuotaPayload & Account) | null = null;
+let wallets: Account[] = [];
+let quotaTimer = 0,
+  modelTimer = 0,
+  quotaRequest = 0;
+const stars = new Set<string>();
+try {
+  for (const id of JSON.parse(localStorage.getItem("model-stars") || "[]")) stars.add(id);
+} catch {}
+function renderStudio() {
+  const html = accountsHTML(wallets, snapshot);
+  setHtmlIfChanged("wallets", html, html);
+  const slot = (document.querySelector<HTMLSelectElement>("#pick-slot")?.value || "task") as RoutingSlot;
+  const query = document.querySelector<HTMLInputElement>("#model-search")?.value || "";
+  if (activeTab !== "models") return;
+  const list = modelRows(
+    modelsData,
+    wallets.concat(quotaData ? [quotaData] : []),
+    slot,
+    query,
+    uiRouteModel(slot),
+    stars,
+  );
+  setHtmlIfChanged("model-results", list, list);
+  const el = document.getElementById("catalog-state");
+  if (el)
+    el.textContent = modelsData?.refreshing
+      ? tr("正在同步模型…", "Syncing models…")
+      : modelsData?.catalog_error
+        ? tr("Codex 目录暂不可用，其他连接可独立使用", "Codex catalog offline. Other connections remain available.")
+        : "";
+}
+
 let modelsData: ModelListPayload | null = null;
 let threadsData: ThreadListPayload | null = null;
 let providersData: ProvidersPayload | null = null;
@@ -442,69 +483,13 @@ function setHtmlIfChanged(id: string, sig: string, html: string): void {
   domSig.set(id, sig);
 }
 
-function phaseColor(phase: OrbState): string {
-  switch (phase) {
-    case "coding":
-      return "var(--fg-info)";
-    case "executing":
-      return "var(--fg-warn)";
-    case "completed":
-      return "var(--fg-ok)";
-    case "failed":
-      return "var(--fg-err)";
-    case "connecting":
-    case "thinking":
-      return "var(--fg-accent)";
-    default:
-      return "var(--fg-muted)";
-  }
-}
-
-function phaseBadgeLabel(phase: OrbState): string {
-  switch (phase) {
-    case "connecting":
-      return t("phaseConnecting");
-    case "thinking":
-      return t("phaseThinking");
-    case "coding":
-      return t("phaseCoding");
-    case "executing":
-      return t("phaseExecuting");
-    case "completed":
-      return t("phaseCompleted");
-    case "failed":
-      return t("phaseFailed");
-    default:
-      return t("phaseIdle");
-  }
-}
-
-function phaseTitle(phase: OrbState, elapsed: string): string {
-  switch (phase) {
-    case "connecting":
-      return t("orbWaiting", { time: elapsed });
-    case "thinking":
-      return t("orbThinking", { time: elapsed });
-    case "coding":
-      return t("orbCoding", { time: elapsed });
-    case "executing":
-      return t("orbExecuting", { time: elapsed });
-    case "completed":
-      return t("orbCompleted");
-    case "failed":
-      return t("orbFailed");
-    default:
-      return t("orbIdle");
-  }
-}
-
 function mountOrb(): void {
   orbInstance?.destroy();
   orbInstance = null;
   const canvas = document.getElementById("codex-orb") as HTMLCanvasElement | null;
   if (canvas) {
     try {
-      orbInstance = new ParticleOrb(canvas, 40, 26);
+      orbInstance = new ParticleOrb(canvas, 76);
     } catch {
       orbInstance = null;
     }
@@ -556,7 +541,9 @@ function renderShell(): void {
   const enabledProviders = (providersData?.providers || []).filter((p) => p.enabled).length;
   const tabs: [Tab, string, string, string?][] = [
     ["overview", t("tabOverview"), ICONS.overview],
-    ["providers", t("tabProviders"), ICONS.layers, String(1 + enabledProviders)],
+    ["models",tr("模型选择","Models"),ICONS.layers],
+    ["quota",tr("额度中心","Quotas"),ICONS.gauge],
+    ["providers", tr("模型接入","Connections"), ICONS.layers, String(1 + enabledProviders)],
     ["timeline", t("tabTimeline"), ICONS.history],
     ["system", t("tabSystem"), ICONS.sliders],
   ];
@@ -577,9 +564,7 @@ function renderShell(): void {
               ${CODEX_MARK_SVG}
               <h1>${escapeHtml(t("monitorTitle"))}</h1>
               <span id="top-status"></span>
-              <span class="pill pill-official hide-narrow" title="${escapeHtml(t("officialBadgeTitle"))}">
-                ${SHIELD_SVG} ${escapeHtml(t("officialBadge"))}
-              </span>
+
             </div>
             <div class="controls">
               ${renderLangButton()}
@@ -627,8 +612,7 @@ function renderShell(): void {
             <div class="orb-hero-foot mono tabular" id="orb-foot"></div>
           </section>
           <div id="live-overview"></div>
-          <div id="overview-routing"></div>
-          <div id="overview-quota">${quotaData ? renderQuotaCard() : renderQuotaSkeleton()}</div>
+          <div class="controls"><button class="btn" data-tab="models">${tr("选择模型","Choose model")}</button><button class="btn" data-tab="quota">${tr("查看所有额度","All quotas")}</button></div>
           <div id="overview-kpis">${renderSkeletonKpis()}</div>
           <div class="bento">
             <div class="bento-col">
@@ -641,6 +625,19 @@ function renderShell(): void {
           </div>
         </div>
 
+        <div class="dashboard-tab" id="tab-models" ${activeTab!=="models"?"hidden":""}>
+          <div id="overview-routing"></div>
+          <section class="fg-shell section">
+            <div class="controls"><select class="input" id="pick-slot" style="width:auto"><option value="task">${t("routingTask")}</option><option value="ask">${t("routingAsk")}</option></select>
+            <input type="search" class="input" id="model-search" placeholder="${tr("搜索模型、账户或来源","Search models or accounts")}"></div>
+            <p class="muted">${tr("选择后保存为该类任务的默认模型，运行中的任务保持不变。","Selection changes the default for future requests only.")}</p>
+            <div id="catalog-state" role="status"></div><div id="model-results"></div>
+          </section>
+        </div>
+        <div class="dashboard-tab" id="tab-quota" ${activeTab!=="quota"?"hidden":""}>
+          <div class="section-head"><h2>${tr("额度中心","Quota center")}</h2><button class="btn" data-wallet="">${tr("全部刷新","Refresh all")}</button></div>
+          <div id="overview-quota"></div><div id="wallets"></div>
+        </div>
         <div class="dashboard-tab" id="tab-providers" ${activeTab !== "providers" ? "hidden" : ""}>
           <section class="fg-shell providers-banner">
             <div class="banner-copy">
@@ -798,74 +795,18 @@ function renderQuotaWindow(label: string, win: QuotaWindow | null | undefined, i
     </div>`;
 }
 
-function renderDeepSeekBalanceBlock(q: QuotaPayload | null): string {
-  if (!settingEnabled("show_deepseek_balance", true)) return "";
-  const ds = q?.deepseek_balance;
-  if (!ds) return "";
-  if (!ds.configured) {
-    return `<div class="ds-balance-card">
-      <div class="ds-balance-left">
-        <span class="pill pill-deepseek">${escapeHtml(t("deepseekBalanceTitle"))}</span>
-        <span class="muted" style="font-size:12px;">${escapeHtml(t("deepseekBalanceNotConfigured"))}</span>
-      </div>
-    </div>`;
-  }
-  if (!ds.available) {
-    return `<div class="ds-balance-card">
-      <div class="ds-balance-left">
-        <span class="pill pill-deepseek">${escapeHtml(t("deepseekBalanceTitle"))}</span>
-        <span class="error">${escapeHtml(t("deepseekBalanceUnavailable", { msg: ds.reason || "Error" }))}</span>
-      </div>
-    </div>`;
-  }
-  const infos = ds.balances || [];
-  const valHtml = infos.length
-    ? infos
-        .map((b) => {
-          const cur = b.currency === "CNY" ? "¥" : b.currency === "USD" ? "$" : `${b.currency} `;
-          const parts = [
-            b.topped_up_balance ? t("deepseekBalanceToppedUp", { val: `${cur}${b.topped_up_balance}` }) : "",
-            b.granted_balance ? t("deepseekBalanceGranted", { val: `${cur}${b.granted_balance}` }) : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          return `<div class="ds-balance-vals">
-            <span class="ds-balance-total mono tabular">${escapeHtml(`${cur}${b.total_balance}`)}</span>
-            ${parts ? `<span class="ds-balance-sub mono tabular">${escapeHtml(parts)}</span>` : ""}
-          </div>`;
-        })
-        .join("")
-    : `<span class="mono">—</span>`;
-  return `<div class="ds-balance-card">
-    <div class="ds-balance-left">
-      <span class="pill pill-deepseek">${escapeHtml(t("deepseekBalanceTitle"))}</span>
-      ${ds.provider_name ? `<span class="muted" style="font-size:11.5px;">${escapeHtml(ds.provider_name)}</span>` : ""}
-    </div>
-    ${valHtml}
-  </div>`;
-}
-
 function renderQuotaCard(): string {
   const showCodex = settingEnabled("show_codex_quota", true);
-  const showDs = settingEnabled("show_deepseek_balance", true);
-  if (!showCodex && !showDs) return "";
-
+  if (!showCodex) return "";
   const q = quotaData;
   if (!q) return renderQuotaSkeleton();
-
-  const dsBlock = renderDeepSeekBalanceBlock(q);
+  const syncStatus = q.refreshing
+    ? `<p class="muted">${tr("正在刷新…", "Refreshing…")}</p>`
+    : q.error
+      ? `<p role="status">${q.stale ? tr("数据已过期 · ", "Stale · ") : ""}${escapeHtml(q.error)}</p>`
+      : "";
   const settingsBtn = `<button type="button" class="btn btn-subtle" id="open-settings">${ICONS.sliders}<span>${escapeHtml(t("openSettings"))}</span></button>`;
   const refreshBtn = `<button type="button" class="btn btn-subtle" id="refresh-quota">${ICONS.refresh}<span>${escapeHtml(t("quotaRefresh"))}</span></button>`;
-
-  if (!showCodex) {
-    return `<section class="fg-shell section">
-      <div class="section-head">
-        <span class="section-title">${ICONS.gauge}<h2>${escapeHtml(t("deepseekBalanceTitle"))}</h2></span>
-        <div class="controls">${settingsBtn}${refreshBtn}</div>
-      </div>
-      ${dsBlock}
-    </section>`;
-  }
 
   if (q.mode === "api_key") {
     return `<section class="fg-shell section">
@@ -874,7 +815,7 @@ function renderQuotaCard(): string {
         <div class="controls"><span class="pill">API Key</span>${settingsBtn}${refreshBtn}</div>
       </div>
       <p class="notice">${escapeHtml(t("quotaApiKey"))}</p>
-      ${dsBlock}
+      ${syncStatus}
     </section>`;
   }
   if (!q.available) {
@@ -884,7 +825,7 @@ function renderQuotaCard(): string {
         <div class="controls">${settingsBtn}${refreshBtn}</div>
       </div>
       <p class="notice">${escapeHtml(t("quotaUnavailable"))}</p>
-      ${dsBlock}
+      ${syncStatus}
     </section>`;
   }
   const plan = (q.plan_type || "ChatGPT").toUpperCase();
@@ -910,7 +851,7 @@ function renderQuotaCard(): string {
           })
           .join("")}
       </div>
-      ${dsBlock}
+      ${syncStatus}
       ${credits ? `<div class="quota-meta"><span>${escapeHtml(credits)}</span></div>` : ""}
     </section>`;
 }
@@ -1038,11 +979,7 @@ function updateOrbHero(snap: TelemetrySnapshot): void {
   const { active_calls, stats } = snap;
   const primary = active_calls[0];
   const lastHistory = snap.history[0];
-  const phase = resolveOrbPhase(
-    Boolean(primary),
-    primary ? primary.status : lastHistory?.status,
-    primary ? primary.steps : lastHistory?.steps,
-  );
+  const phase = resolveOrbPhase(Boolean(primary),primary || lastHistory);
   const tone = phaseColor(phase);
   activeOrbPhase = phase;
   orbInstance?.setState(phase);
@@ -1126,25 +1063,14 @@ function updateOrbHero(snap: TelemetrySnapshot): void {
     if (titleEl) {
       titleEl.innerHTML = `<span data-orb-clock="${escapeHtml(primary.call_id)}">${escapeHtml(phaseTitle(phase, elapsed))}</span>`;
     }
-    const pct = Math.min(92, 16 + stepCount * 14);
-    if (pctEl) pctEl.textContent = `${primary.model || "codex"} · ${pct}%`;
+    if(pctEl)pctEl.textContent=primary.model;
     if (subEl) {
       const subText = primary.prompt_preview || primary.progress_note || shortCwd(primary.cwd);
       subEl.textContent = subText;
       subEl.title = subText;
     }
 
-    if (progEl) {
-      const tickCount = 14;
-      const doneTicks = Math.max(1, Math.round((pct / 100) * tickCount));
-      progEl.innerHTML = `<div class="dot-progress">
-        <div class="dot-pill shimmer-bar" style="width:${Math.max(18, Math.round(pct * 0.48))}%;background:${tone};opacity:0.94;"></div>
-        <div class="dot-ticks">${Array.from(
-          { length: tickCount },
-          (_, i) => `<span class="dot-tick" style="${i < doneTicks ? `background:${tone};opacity:0.7;` : ""}"></span>`,
-        ).join("")}</div>
-      </div>`;
-    }
+    if(progEl)progEl.innerHTML=`<div class="shimmer-bar" style="height:3px;border-radius:3px;background:${tone}"></div>`;
 
     if (stepsEl) {
       const shown = (primary.steps || []).slice(-5);
@@ -1333,9 +1259,10 @@ function renderProviders(): void {
 }
 
 function renderOverview(): void {
+  if(activeTab==="quota")renderStudio()
   if (!snapshot) return;
-  if (!quotaData && snapshot.quota && !settingEnabled("fresh_quota_on_open", true)) {
-    quotaData = snapshot.quota;
+  if (!quotaData && snapshot.quota && settingEnabled("show_codex_quota", true) && !settingEnabled("fresh_quota_on_open", true)) {
+    quotaData = {...snapshot.quota,id:"codex",name:"Codex",kind:"subscription"};
   }
   const { active_calls, stats, defaults } = snapshot;
 
@@ -1471,7 +1398,7 @@ function getFilteredHistory(): TelemetryRecord[] {
     if (modelFilter && rec.model !== modelFilter) return false;
     if (typeFilter === "task" && !rec.tool.includes("task")) return false;
     if (typeFilter === "ask" && rec.tool !== "codex_ask") return false;
-    if (typeFilter === "failed" && rec.status === "completed") return false;
+    if (typeFilter === "failed" && ["completed","cancelled"].includes(rec.status)) return false;
     if (typeFilter === "files" && !(rec.changed_files && rec.changed_files.length)) return false;
     if (!q) return true;
     const hay = [
@@ -1612,7 +1539,7 @@ function renderTimeline(): void {
             <summary>
               <div class="call-head">
                 <div class="controls">
-                  <span class="pill ${anyRunning ? "pill-accent" : allOk ? "pill-ok" : "pill-err"}"><span class="dot"></span>${escapeHtml(t("threadGroupCalls", { n: recs.length }))}${anyRunning ? ` · ${escapeHtml(t("sbLiveDot"))}` : ""}</span>
+                  <span class="pill ${anyRunning ? "pill-accent" : allOk ? "pill-ok" : recs.some(r=>r.status!=="completed"&&r.status!=="cancelled")?"pill-err":""}"><span class="dot"></span>${escapeHtml(t("threadGroupCalls", { n: recs.length }))}${anyRunning ? ` · ${escapeHtml(t("sbLiveDot"))}` : ""}</span>
                   ${proj ? `<span class="pill pill-proj">${escapeHtml(proj)}</span>` : ""}
                   ${sessionTag ? `<span class="pill pill-sess mono">#${escapeHtml(sessionTag)}</span>` : ""}
                   ${srcBadges.join("")}
@@ -1636,7 +1563,7 @@ function renderTimeline(): void {
                   <div class="turn-subcard" data-call-id="${escapeHtml(rec.call_id)}">
                     <div class="call-head">
                       <div class="controls">
-                        <span class="pill ${isTurnRunning ? "pill-accent" : ok ? "pill-ok" : "pill-err"}"><span class="dot"></span>#${recs.length - idx} · ${escapeHtml(rec.tool)}</span>
+                        <span class="pill ${isTurnRunning ? "pill-accent" : ok ? "pill-ok" : rec.status==="cancelled"?"":"pill-err"}"><span class="dot"></span>#${recs.length - idx} · ${escapeHtml(rec.tool)}${rec.status==="cancelled"?" · "+phaseBadgeLabel("cancelled"):""}</span>
                         ${renderProviderBadge(rec.provider, rec.provider_kind)}
                         ${renderModelBadge(rec.model)}
                         ${renderEffortPips(rec.reasoning_effort)}
@@ -1675,7 +1602,7 @@ function renderTimeline(): void {
           <summary>
             <div class="call-head">
               <div class="controls">
-                <span class="pill ${ok ? "pill-ok" : "pill-err"}"><span class="dot"></span>${escapeHtml(rec.tool)}</span>
+                <span class="pill ${ok ? "pill-ok" : rec.status==="cancelled"?"":"pill-err"}"><span class="dot"></span>${escapeHtml(rec.tool)}${rec.status==="cancelled"?" · "+phaseBadgeLabel("cancelled"):""}</span>
                 ${proj ? `<span class="pill pill-proj">${escapeHtml(proj)}</span>` : ""}
                 ${rec.session_key ? `<span class="pill pill-sess mono">#${escapeHtml(rec.session_key)}</span>` : ""}
                 ${renderProviderBadge(rec.provider, rec.provider_kind)}
@@ -1703,41 +1630,63 @@ function uiRouteModel(slot: RoutingSlot): string {
 }
 
 function taskModelReadOnly(model: ListedModel): boolean {
-  if (!model.id.includes("/")) return false;
+  if (model.can_write != null) return !model.can_write;
+  if (model.provider_kind === "official") return false;
   const providerId = model.provider ?? model.id.split("/", 1)[0];
   const provider = providersData?.providers.find((item) => item.id === providerId);
-  return !settingEnabled("allow_external_workspace_write", true)
-    || provider?.tool_mode === "read_only" || provider?.tool_mode === "disabled";
+  return (
+    !settingEnabled("allow_external_workspace_write", true) ||
+    provider?.tool_mode === "read_only" ||
+    provider?.tool_mode === "disabled"
+  );
 }
 
 function routeEfforts(slot: RoutingSlot, modelId: string): string[] {
   const models = modelsData?.models ?? [];
   const model = modelId
     ? models.find((item) => item.id === modelId)
-    : models.find((item) => item.id === modelsData?.codex_config_default_model)
-      ?? models.find((item) => item.is_cli_default);
-  const options = settingsData?.definitions.find((d) => d.key === `default_${slot}_reasoning_effort`)?.options
-    ?? ["", "low", "medium", "high", "xhigh", "max", "ultra"];
-  return (model?.supported_reasoning_efforts ?? ["low", "medium", "high", "xhigh"])
-    .filter((value) => value && options.includes(value));
+    : (models.find((item) => item.id === modelsData?.codex_config_default_model) ??
+      models.find((item) => item.is_cli_default));
+  const options = settingsData?.definitions.find((d) => d.key === `default_${slot}_reasoning_effort`)?.options ?? [
+    "",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+  ];
+  return (model?.supported_reasoning_efforts ?? ["low", "medium", "high", "xhigh"]).filter(
+    (value) => value && options.includes(value),
+  );
 }
 
 function renderRoutingCard(slot: RoutingSlot): string {
   const models = modelsData?.models ?? [];
   const selected = uiRouteModel(slot);
-  const effort = settingString(`default_${slot}_reasoning_effort`, modelsData?.[`ui_default_${slot}_reasoning_effort`] ?? "");
-  const external = (selected || modelsData?.codex_config_default_model || "").includes("/");
+  const effort = settingString(
+    `default_${slot}_reasoning_effort`,
+    modelsData?.[`ui_default_${slot}_reasoning_effort`] ?? "",
+  );
+  const external = routeEfforts(slot, selected).length === 0;
   const option = (model: ListedModel) => {
     const selectedModel = model.id === selected;
     const restricted = slot === "task" && taskModelReadOnly(model);
-    const label = model.id.includes("/") ? model.id : model.display_name;
+    const label = [model.provider_name, model.id].filter(Boolean).join(" · ");
     return `<option value="${escapeHtml(model.id)}" ${selectedModel ? "selected" : ""} ${restricted && !selectedModel ? "disabled" : ""}>${escapeHtml(label + (restricted ? t("routingReadOnly") : ""))}</option>`;
   };
   const stale = selected && modelsData?.[`${slot}_model_stale`] && selected === modelsData[`ui_default_${slot}_model`];
   const unavailable = selected && (stale || !models.some((model) => model.id === selected));
   const efforts = routeEfforts(slot, selected);
-  const officialOptions = models.filter((model) => !model.id.includes("/")).map(option).join("");
-  const externalOptions = models.filter((model) => model.id.includes("/") && (!unavailable || model.id !== selected)).map(option).join("");
+  const choices = models.length > 100 ? models.filter((m, i) => i < 100 || m.id === selected) : models;
+  const officialOptions = choices
+    .filter((model) => model.provider_kind === "official")
+    .map(option)
+    .join("");
+  const externalOptions = choices
+    .filter((model) => model.provider_kind !== "official" && (!unavailable || model.id !== selected))
+    .map(option)
+    .join("");
   return `<article class="routing-card">
     <div class="controls">
       <h3>${escapeHtml(t(slot === "ask" ? "routingAsk" : "routingTask"))}</h3>
@@ -1764,6 +1713,7 @@ function renderRoutingCard(slot: RoutingSlot): string {
 }
 
 function renderRouting(): void {
+  renderStudio();
   const mode = settingString("model_override_mode", modelsData?.model_override_mode ?? "fallback");
   const html = `<section class="fg-shell section routing-section">
     <div class="section-head">
@@ -1940,20 +1890,35 @@ async function fetchHealth(): Promise<void> {
   }
 }
 
-async function fetchQuota(force = false): Promise<void> {
+async function fetchQuota(force = false, target?: string): Promise<void> {
+  const seq = ++quotaRequest;
+  clearTimeout(quotaTimer);
+  if (document.hidden) return;
   try {
-    const res = await app.callServerTool({ name: "codex_app_quota", arguments: { force } });
-    const data = extractStructuredPayload<QuotaPayload>(res);
-    if (data) {
-      quotaData = data;
-      setHtmlIfChanged(
-        "overview-quota",
-        JSON.stringify([quotaData, settingEnabled("show_codex_quota", true), settingEnabled("show_deepseek_balance", true), t("quotaTitle")]),
-        renderQuotaCard(),
-      );
-    }
+    const res = await app.callServerTool({ name: "codex_app_quota", arguments: { view: "accounts", force, ...(target ? {target} : {}) } });
+    assertToolSuccess(res);
+    const data = extractStructuredPayload<{ accounts: Account[] }>(res);
+    if (!data?.accounts || seq !== quotaRequest) return;
+    wallets = data.accounts.filter((a) => a.kind !== "subscription");
+    quotaData = (data.accounts.find((a) => a.kind === "subscription") as typeof quotaData) || null;
+    const html = renderQuotaCard();
+    setHtmlIfChanged(
+      "overview-quota",
+      JSON.stringify([
+        quotaData,
+        settingEnabled("show_codex_quota", true),
+        settingEnabled("show_deepseek_balance", true),
+        t("quotaTitle"),
+      ]),
+      html,
+    );
+    renderStudio();
+    quotaTimer = window.setTimeout(() => void fetchQuota(), data.accounts.some((a) => a.refreshing) ? 900 : 60000);
   } catch {
-    // Quota endpoint is best-effort.
+    if (seq === quotaRequest) {
+      setError(t("quotaUnavailable"));
+      quotaTimer = window.setTimeout(() => void fetchQuota(), 15000);
+    }
   }
 }
 
@@ -1981,13 +1946,15 @@ function renderSettingsChanges(): void {
   );
 }
 
-async function fetchModels(): Promise<void> {
+async function fetchModels(force=false): Promise<void> {
   const request = ++modelsRequest;
   try {
-    const res = await app.callServerTool({ name: "codex_app_models", arguments: {} });
+    const res = await app.callServerTool({ name: "codex_app_models", arguments: {snapshot:true,force} });
     const data = extractStructuredPayload<ModelListPayload>(res);
     if (data && !res?.isError && request === modelsRequest) {
       modelsData = data;
+      clearTimeout(modelTimer)
+      modelTimer=window.setTimeout(()=>{if(!document.hidden)void fetchModels()},data.refreshing?900:300000)
       renderRouting();
       renderSystem();
     }
@@ -2595,7 +2562,7 @@ function bindInputEvents(): void {
     const val = toggle.checked;
     toggle.disabled = true;
     if (await updateSettingsValues({ [key]: val })) {
-      if (key === "show_deepseek_balance" && val) void fetchQuota(true);
+      if (key==="show_deepseek_balance"||key==="show_codex_quota") void fetchQuota();
     } else {
       toggle.checked = !val;
     }
@@ -2609,7 +2576,7 @@ function bindInputEvents(): void {
     const key = `default_${slot}_${field}`;
     const previous = settingString(key, modelsData?.[`ui_default_${slot}_${field}`] ?? "");
     select.disabled = true;
-    if (!await updateSettingsValues({ [key]: select.value })) select.value = previous;
+    if (!await updateSettingsValues({ [key]: select.value,...(field==="model"?{[`default_${slot}_reasoning_effort`]:""}:{}) })) select.value = previous;
     select.disabled = false;
   });
 }
@@ -2731,8 +2698,34 @@ root.addEventListener("click", async (event) => {
     toggleLang();
     return;
   }
+  if (button.hasAttribute("data-wallet")) {
+    void fetchQuota(true, button.dataset.wallet || undefined);
+    return;
+  }
+  if (button.dataset.star) {
+    const id = button.dataset.star;
+    if (stars.has(id)) stars.delete(id);
+    else stars.add(id);
+    try {
+      localStorage.setItem("model-stars", JSON.stringify([...stars]));
+    } catch {}
+    renderStudio();
+    return;
+  }
+  if (button.dataset.pick) {
+    const slot = document.querySelector<HTMLSelectElement>("#pick-slot")!.value;
+    await updateSettingsValues({
+      [`default_${slot}_model`]: button.dataset.pick,
+      [`default_${slot}_reasoning_effort`]: "",
+    });
+    return;
+  }
   if (button.dataset.tab) {
     activeTab = button.dataset.tab as Tab;
+    if (activeTab === "quota" || activeTab === "models") {
+      void fetchQuota();
+      void fetchModels();
+    }
     renderShell();
     if (activeTab === "system" && !systemLoaded) void fetchSystem();
     return;
@@ -2778,7 +2771,7 @@ root.addEventListener("click", async (event) => {
         fetchTelemetry(),
         fetchQuota(true),
         fetchProviders(),
-        fetchModels(),
+        fetchModels(true),
         activeTab === "system" ? fetchSystem(false) : fetchSettings(),
       ]);
     });
@@ -2865,7 +2858,7 @@ root.addEventListener("click", async (event) => {
   }
   if (button.id === "refresh-quota") {
     void runRefreshAction("refresh-quota", t("refreshing"), t("quotaRefresh"), ["overview-quota"], false, async () => {
-      await fetchQuota(true);
+      await fetchQuota(true,"codex");
     });
     return;
   }
@@ -2926,8 +2919,13 @@ root.addEventListener("click", async (event) => {
   if (button.dataset.cancel) {
     button.disabled = true;
     button.textContent = t("cancelling");
-    await app.callServerTool({ name: "codex_cancel_task", arguments: { job_id: button.dataset.cancel } });
-    showToast(t("cancelledToast"));
+    try {
+      assertToolSuccess(await app.callServerTool({name:"codex_cancel_task",arguments:{job_id:button.dataset.cancel}}))
+    } catch {
+      showToast(t("toolActionFailed"))
+      button.disabled=false
+      button.textContent=t("cancel")
+    }
     await fetchTelemetry();
     return;
   }
@@ -2971,6 +2969,7 @@ root.addEventListener("click", async (event) => {
   }
 });
 
+root.addEventListener("input",e=>{if(["model-search","pick-slot"].includes((e.target as HTMLElement).id))renderStudio()})
 onLangChange(() => renderShell());
 
 window.setInterval(() => {
@@ -2993,7 +2992,7 @@ window.setInterval(() => {
 }, 3000);
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && autoRefresh) void fetchTelemetry();
+  if(!document.hidden){void fetchQuota();void fetchModels();if(autoRefresh)void fetchTelemetry()}
 });
 
 app.ontoolresult = (result) => {
