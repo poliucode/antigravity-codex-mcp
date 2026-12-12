@@ -1,10 +1,12 @@
+import { version } from "../package.json";
 import {tr,balance,type Account} from "./workbench.js"
 import type {ModelListPayload} from "./shared.js"
 import { App } from "@modelcontextprotocol/ext-apps";
 import { onLangChange, t, toggleLang } from "./i18n.js";
+import { sessionWave } from "./session-wave.js";
 import { ICONS, stepKindIcon } from "./icons.js";
 import { renderLightMarkdown } from "./markdown.js";
-import {phaseTitle,phaseColor,phaseBadgeLabel, ParticleOrb, resolveOrbPhase, type OrbState } from "./particle-orb.js";
+import { phaseColor, phaseBadgeLabel, ParticleOrb, resolveOrbPhase } from "./particle-orb.js";
 import {
   applyThemeFromContext,
   buildThreadToSessionMap,
@@ -19,7 +21,6 @@ import {
   openFileInAuxPane,
   renderFileChips,
   renderLangButton,
-  renderModelBadge,
   renderTokenBreakdown,
   resolveLogicalSessionId,
   resolveRecordProject,
@@ -33,84 +34,33 @@ import {
 const SIDEBAR_CSS = `
 ${FROSTED_BASE_CSS}
 html, body { width: 100%; max-width: 100%; overflow-x: hidden; }
-body { padding: 10px; }
+html, body { background: var(--fg-surface); }
 .sb-card {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px;
-  padding: 12px 13px; width: 100%; max-width: 100%; overflow: hidden;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px;
+  padding: 14px 16px; width: 100%; max-width: 100%; overflow-wrap: anywhere;
 }
 .sb-card > * { min-width: 0; }
-.sb-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
-.sb-head-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.sb-head-title { font-size: 12px; font-weight: 600; color: var(--fg-muted); }
-.sb-badge {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
-  font-size: 11px; font-weight: 600; background: var(--fg-surface-2); color: var(--fg-muted);
+.sb-card [hidden], .sb-card > :empty { display: none; }
+.sb-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.sb-head-title { font-size: 15px; font-weight: 650; }
+.sb-head .btn { padding: 5px 7px; color: var(--fg-muted); background: transparent; }
+.sb-session { font-size: 12px; color: var(--fg-muted); margin-top: -9px; padding-bottom: 9px; border-bottom: 1px solid var(--fg-border); }
+.sb-files .file-path {
+  min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+  text-align: left; overflow: visible;
 }
-.phase-pill {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 2px 8px; border-radius: 999px;
-  font-size: 11px; font-weight: 600;
+.sb-files .file-tail { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.sb-files, .sb-summary .md-body { grid-template-columns: minmax(0, 1fr); }
+.sb-files .file-chip { padding: 7px; background: var(--fg-surface); }
+.sb-context { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11px; color: var(--fg-muted); }
+#sb-quick:not(:empty) { display: grid; gap: 6px; font-size: 12px; }
+#sb-quick .input {
+  margin-top: 6px;
 }
-.sb-session-bar {
-  display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap;
-}
-.sb-session-bar[hidden] { display: none; }
-.sb-proj-select {
-  flex: 0 1 112px; min-width: 72px; max-width: 128px; height: 28px;
-  padding: 0 6px; border-radius: 8px;
-  border: 1px solid var(--fg-border); background: var(--fg-surface-2);
-  color: var(--fg-text); font: 550 11.5px/1.2 var(--fg-sans);
-  text-overflow: ellipsis; overflow: hidden; white-space: nowrap; cursor: pointer;
-}
-.sb-proj-select[hidden] { display: none; }
-.sb-session-select {
-  flex: 1; min-width: 0; height: 28px;
-  padding: 0 8px; border-radius: 8px;
-  border: 1px solid var(--fg-border); background: var(--fg-surface-2);
-  color: var(--fg-text); font: 550 11.5px/1.2 var(--fg-sans);
-  text-overflow: ellipsis; overflow: hidden; white-space: nowrap;
-  cursor: pointer;
-}
-.sb-session-select:focus, .sb-proj-select:focus { outline: 1px solid var(--fg-accent); border-color: var(--fg-accent); }
-.sb-auto-btn {
-  flex: none; height: 28px; padding: 0 9px; border-radius: 8px;
-  font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px;
-  white-space: nowrap;
-}
-.sb-auto-btn.is-on {
-  color: var(--fg-accent);
-  border-color: color-mix(in srgb, var(--fg-accent) 34%, var(--fg-border));
-  background: color-mix(in srgb, var(--fg-accent) 10%, transparent);
-}
-.sb-auto-btn.has-live-other {
-  color: var(--fg-warn);
-  border-color: color-mix(in srgb, var(--fg-warn) 42%, var(--fg-border));
-  background: color-mix(in srgb, var(--fg-warn) 10%, transparent);
-}
-.sb-auto-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none;
-}
-.sb-auto-btn.has-live-other .sb-auto-dot { animation: sb-pulse 1.3s ease-in-out infinite; }
-.sb-hero { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
-.sb-orb { width: 68px; height: 68px; flex: none; display: grid; place-items: center; margin-top: 1px; }
-.sb-info { flex: 1; min-width: 0; display: grid; gap: 4px; }
-.sb-title-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; }
-.sb-title { font-size: 14px; font-weight: 650; color: var(--fg-text); letter-spacing: -0.01em; }
-.sb-meta { font-size: 11.5px; color: var(--fg-muted); overflow-wrap: anywhere; }
-.sb-prompt {
-  font-size: 12px; color: var(--fg-muted); line-height: 1.48; cursor: pointer;
-  white-space: normal; overflow-wrap: anywhere; word-break: break-word;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-}
-.sb-prompt.is-expanded {
-  display: block; -webkit-line-clamp: unset; overflow: visible;
-  color: var(--fg-text);
-}
-.sb-ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-.pill-proj { color: var(--fg-text); background: var(--fg-surface-2); }
-.pill-sess { color: var(--fg-accent); background: color-mix(in srgb, var(--fg-accent) 9%, transparent); border-color: color-mix(in srgb, var(--fg-accent) 22%, transparent); }
-
+#sb-quick small { font-size: 11px; line-height: 1.6; }
+.sb-card :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+#sb-model { width: 100%; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+#sb-model:disabled { cursor: default; }
 .sb-turn-strip {
   display: grid; gap: 6px; padding: 7px 9px; border-radius: var(--fg-radius-sm);
   background: var(--fg-surface-2); border: 1px solid var(--fg-border); min-width: 0;
@@ -140,51 +90,16 @@ body { padding: 10px; }
 .sb-turn-chip.st-ok .turn-st { color: var(--fg-ok); }
 .sb-turn-chip.st-err .turn-st { color: var(--fg-err); }
 
-.dot-progress { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
-.dot-pill {
-  height: 6px; border-radius: 999px; background: var(--fg-text); opacity: 0.78;
-  transition: width 280ms cubic-bezier(.22,1,.36,1), background 200ms ease;
-}
-.dot-pill.is-done { background: var(--fg-ok); opacity: 0.86; }
-.dot-pill.is-failed { background: var(--fg-err); opacity: 0.86; }
-.dot-ticks { display: flex; flex: 1; justify-content: space-between; align-items: center; gap: 4px; }
-.dot-tick { width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--fg-border-strong); }
-
-.step-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
-.step-item {
-  display: flex; align-items: flex-start; gap: 7px; min-width: 0;
-  padding: 5px 8px; border-radius: 8px;
-  font-size: 12px; color: var(--fg-muted);
-  transition: background 160ms ease, color 160ms ease;
-}
-.step-item.is-active { background: var(--fg-surface-2); color: var(--fg-text); font-weight: 550; }
-.step-icon { width: 15px; height: 15px; flex: none; display: grid; place-items: center; margin-top: 2px; }
-.step-icon.is-pulse { animation: sb-pulse 1.5s ease-in-out infinite; }
-@keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
-.step-label {
-  flex: 1; min-width: 0; line-height: 1.45;
-  white-space: normal; overflow-wrap: anywhere; word-break: break-word;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-}
-.step-time { flex: none; font-size: 10.5px; margin-top: 2px; }
-
-.sb-summary {
-  padding: 8px 10px; border-radius: var(--fg-radius-sm);
-  background: var(--fg-surface-2); border: 1px solid var(--fg-border);
-  font-size: 11.5px; line-height: 1.5; color: var(--fg-text);
-  overflow-wrap: anywhere; word-break: break-word;
-  cursor: pointer; position: relative;
-}
-.sb-summary:not(.is-expanded) {
-  max-height: 114px; overflow: hidden;
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
 }
 .sb-summary .md-body {
-  padding: 0; border: 0; background: transparent; font-size: 11.5px; line-height: 1.5; gap: 5px;
+  padding: 0; border: 0; background: transparent; font-size: 13px; line-height: 1.65; gap: 5px;
 }
-.sb-summary .md-h { font-size: 11.5px; }
-.sb-summary .md-code { font-size: 10.5px; }
+.sb-summary .md-h { font-size: 13px; }
+.sb-summary .md-code { font-size: 11px; }
 .sb-files { display: grid; gap: 6px; padding-top: 2px; min-width: 0; }
-.sb-files-title { font-size: 11px; font-weight: 600; color: var(--fg-subtle); }
+.sb-files-title { font-size: 11px; font-weight: 600; color: var(--fg-muted); }
 .sb-err {
   padding: 8px 10px; border-radius: var(--fg-radius-sm);
   background: color-mix(in srgb, var(--fg-err) 10%, transparent);
@@ -193,7 +108,7 @@ body { padding: 10px; }
 .sb-foot {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px;
   padding-top: 9px; border-top: 1px solid var(--fg-border);
-  font-size: 11px; color: var(--fg-subtle);
+  font-size: 11px; color: var(--fg-muted);
 }
 `;
 
@@ -203,7 +118,6 @@ interface SidebarTurn extends TelemetryRecord {
 
 interface SessionGroup {
   id: string;
-  label: string;
   project: string;
   sessionKey: string;
   threadId: string;
@@ -226,38 +140,32 @@ interface FocusHint {
 
 const style = document.createElement("style");
 style.textContent = SIDEBAR_CSS;
-document.head.append(style);
+document.head.prepend(style);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "Codex Status", version: "3.3.0" }, {});
+const app = new App({ name: "Codex Status", version }, {});
 
 let snapshot: TelemetrySnapshot | null = null;
 let orb: ParticleOrb | null = null;
 let liveStartMono: number | null = null;
-let liveCallId: string | null = null;
-let livePhase: OrbState = "idle";
 let currentCwd = "";
 let currentThreadId = "";
 
-let projectFilter = "";
 let selectedSessionId = "";
 let selectedTurnCallId: string | null = null;
 let lastFocusedTopCallId = "";
 
 let pendingFocusHint: FocusHint | null = null;
-let expandedPromptCallId: string | null = null;
-let expandedSummaryCallId: string | null = null;
 let pollGeneration = 0;
 let scope: { workspace_id: string; session_key: string } | null = null;
 let boundRow: TelemetryRecord | null = null;
 let disconnected = false;
 let routeGeneration = 0;
 let hostBinding = "";
+let hasFocusSignal = false;
 
 let pollTimer: number | null = null;
 let lastRenderSig = "";
-let lastSelectSig = "";
-let lastProjSig = "";
 
 function shortSourceTag(rec: TelemetryRecord): string {
   if (rec.provider_kind === "deepseek" || rec.provider === "deepseek") return "DS";
@@ -353,20 +261,8 @@ function buildSessionGroups(snap: TelemetrySnapshot): SessionGroup[] {
       }
     }
 
-    const prefix = isRunning ? "● " : "";
-    const projPart = project || t("sbGeneralProject");
-    const promptHintRaw = (latest.prompt_preview || latest.progress_note || "").replace(/\s+/g, " ").trim();
-    const promptShort = promptHintRaw ? (promptHintRaw.length > 22 ? `${promptHintRaw.slice(0, 22)}…` : promptHintRaw) : "";
-    const tailPart = sessionKey ? `#${sessionKey}` : promptShort || latest.model || latest.tool;
-    const turnsPart = turns.length > 1 ? ` · ${t("sbTurnsCount", { n: turns.length })}` : "";
-    const suffix = latest.workspace_id && [...groupMap.values()].some(other=>other!==bucket&&
-      [...other.runningAsc,...other.completedDesc].some(r=>r.project===project&&r.session_key===sessionKey&&r.workspace_id!==latest.workspace_id))
-      ?" · "+latest.workspace_id.slice(0,6):""
-    const label = `${prefix}${projPart} · ${tailPart}${suffix}${turnsPart}`;
-
     groups.push({
       id: bucket.id,
-      label,
       project,
       sessionKey,
       threadId,
@@ -397,6 +293,7 @@ function matchFocusSession(sessions: SessionGroup[], hint: FocusHint | null): Se
   const tid = (hint.thread_id || "").trim();
   const sk = (hint.session_key || "").trim();
   const proj = (hint.project || "").trim();
+  if (!tid && !sk && !proj) return undefined;
   const matching = sessions.filter(
     (s) =>
       (!proj || s.project.toLowerCase() === proj.toLowerCase()) &&
@@ -426,7 +323,7 @@ function resolveViewSelection(sessions: SessionGroup[]) {
   }
   const idx = session.turns.findIndex((t) => t.call_id === selectedTurnCallId);
   const turnIdx = idx < 0 ? session.turns.length - 1 : idx;
-  return { session, turn: session.turns[turnIdx], turnIdx };
+  return { session, turn: session.turns[turnIdx] };
 }
 
 async function quickModel(row: TelemetryRecord) {
@@ -450,7 +347,7 @@ async function quickModel(row: TelemetryRecord) {
     if (!data || route.isError) throw Error();
     const force = data.model_override_mode === "force" && data[`ui_default_${slot}_model`];
     panel.innerHTML = `<label>${slot === "ask" ? t("routingAsk") : t("routingTask")} · ${force ? tr("全局强制", "Forced") : tr("仅本会话后续请求", "Future session requests")}
- <select class="input" style="width:100%" ${force ? "disabled" : ""}><option value="">${tr("继承默认", "Default")}</option>${data.models.map((m) => `<option value="${escapeHtml(m.id)}" ${(force || current) === m.id ? "selected" : ""} ${slot === "task" && m.can_write === false ? "disabled" : ""}>${escapeHtml([m.id, balance(wallets.find((a) => a.id === m.provider))].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
+ <select class="input" style="width:100%" ${force ? "disabled" : ""}><button type="button"><selectedcontent></selectedcontent></button><option value="">${tr("继承默认", "Default")}</option>${data.models.map((m) => `<option value="${escapeHtml(m.id)}" ${(force || current) === m.id ? "selected" : ""} ${slot === "task" && m.can_write === false ? "disabled" : ""}>${escapeHtml([m.id, balance(wallets.find((a) => a.id === m.provider))].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
  <small class="muted">${tr("服务重启后重置。显式指定的模型或线程优先。跨来源不移交历史。", "Resets on restart. Explicit threads or models take priority. No history transfer.")}</small>`;
     const select = panel.querySelector("select")!;
     select.onchange = async () => {
@@ -481,44 +378,30 @@ function mountShell(): void {
   orb?.destroy();
   orb = null;
   lastRenderSig = "";
-  lastSelectSig = "";
-  lastProjSig = "";
   root.innerHTML = `
-    <section class="fg-shell sb-card" id="sb-card">
+    <section class="session-view sb-card" id="sb-card">
       <div class="sb-head">
-        <div class="sb-head-left">
-          <span class="sb-head-title">${escapeHtml(t("sidebarHeader"))}</span>
-          <span class="sb-badge mono tabular" id="sb-count">0</span>
-          <span class="phase-pill" role="status" id="sb-phase"></span>
-        </div>
+        <span class="sb-head-title">${tr("当前会话", "Current chat")}</span>
         <div class="controls">
           <button type="button" class="btn btn-subtle" id="sb-copy-thread" hidden>${ICONS.copy}<span>Thread</span></button>
           ${renderLangButton()}
         </div>
       </div>
-      <div class="sb-session-bar" id="sb-session-bar" hidden>
-        <select id="sb-proj-select" class="sb-proj-select" aria-label="Project" hidden></select>
-        <select id="sb-session-select" class="sb-session-select" aria-label="Session"></select>
-        <button type="button" id="sb-auto-btn" class="btn sb-auto-btn is-on" title="${escapeHtml(t("sbAutoFollowTitle"))}">
-          <span class="sb-auto-dot"></span>
-          <span id="sb-auto-label">${escapeHtml(t("sbAutoFollow"))}</span>
-        </button>
+      <div class="sb-session" id="sb-session" aria-live="polite"></div>
+      <div class="sb-hero signal-row" id="sb-hero">
+        <canvas class="sb-orb" id="sb-orb-canvas" aria-hidden="true"></canvas>
+        <span class="sb-title signal-title" id="sb-title" role="status">${escapeHtml(phaseBadgeLabel("idle"))}</span>
+        ${sessionWave}
       </div>
-      <div class="sb-hero">
-        <div class="sb-orb"><canvas id="sb-orb-canvas" aria-hidden="true"></canvas></div>
-        <div class="sb-info">
-          <div class="sb-title-row">
-            <span class="sb-title" id="sb-title">${escapeHtml(t("orbIdle"))}</span>
-            <span class="sb-meta mono tabular" id="sb-meta"></span>
-          </div>
-          <div class="sb-prompt" id="sb-prompt">${escapeHtml(t("orbIdleSub"))}</div>
-        </div>
-      </div>
-      <div class="sb-ctx" id="sb-ctx"></div>
-      <div class="sb-turn-strip" id="sb-turn-strip" hidden></div>
-      <div id="sb-progress"></div>
-      <button id="sb-model" class="btn" hidden>${tr("会话模型与额度","Session model & quotas")}</button>
+      <button type="button" id="sb-model" class="model-tile" aria-expanded="false" aria-controls="sb-quick" hidden>
+        <span class="model-symbol">${ICONS.layers}</span>
+        <span class="model-info" id="sb-model-info"></span>
+        <svg class="model-arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <div id="sb-quick"></div>
+      <div class="sb-turn-strip" id="sb-turn-strip" hidden></div>
       <div id="sb-steps"></div>
       <div id="sb-summary"></div>
       <div id="sb-files"></div>
@@ -529,7 +412,7 @@ function mountShell(): void {
   const canvas = document.getElementById("sb-orb-canvas") as HTMLCanvasElement | null;
   if (canvas) {
     try {
-      orb = new ParticleOrb(canvas, 68);
+      orb = new ParticleOrb(canvas, 44);
     } catch {
       orb = null;
     }
@@ -537,85 +420,19 @@ function mountShell(): void {
   renderState(true);
 }
 
-function renderSessionControls(
-  allSessions: SessionGroup[],
-  visibleSessions: SessionGroup[],
-  projects: string[],
-  activeSessionId: string,
-): void {
-  const barEl = document.getElementById("sb-session-bar");
-  const projEl = document.getElementById("sb-proj-select") as HTMLSelectElement | null;
-  const selectEl = document.getElementById("sb-session-select") as HTMLSelectElement | null;
-  const autoBtn = document.getElementById("sb-auto-btn");
-  const autoLabel = document.getElementById("sb-auto-label");
-  if (!barEl || !projEl || !selectEl || !autoBtn || !autoLabel) return;
-
-  if (!allSessions.length && !scope && !pendingFocusHint) {
-    barEl.hidden = true;
-    return;
-  }
-  barEl.hidden = false;
-
-  if (projects.length >= 2) {
-    projEl.hidden = false;
-    const pSig = JSON.stringify([t("sbAllProjects"), ...projects]);
-    if (pSig !== lastProjSig) {
-      lastProjSig = pSig;
-      projEl.innerHTML =
-        `<option value="">${escapeHtml(t("sbAllProjects"))}</option>` +
-        projects.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
-    }
-    if (projEl.value !== projectFilter) {
-      projEl.value = projectFilter;
-    }
-  } else {
-    projEl.hidden = true;
-  }
-
-  const optsSig = JSON.stringify(visibleSessions.map((s) => [s.id, s.label]));
-  if (optsSig !== lastSelectSig) {
-    lastSelectSig = optsSig;
-    selectEl.innerHTML = `<option value="" disabled>${tr("绑定当前会话","Bind session")}</option>` + visibleSessions
-      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`)
-      .join("");
-  }
-  if (selectEl.value !== activeSessionId) {
-    selectEl.value = activeSessionId;
-  }
-
-  autoBtn.classList.toggle("is-on",Boolean(activeSessionId))
-  autoLabel.textContent=activeSessionId?tr("跟随中","Following"):tr("全部","All")
-  autoBtn.title=tr("重新选择会话","Choose another session")
-}
-
 function renderState(force = false): void {
   if (!snapshot) return;
   const allSessions = buildSessionGroups(snapshot);
-  const projects = [...new Set(allSessions.map((s) => s.project).filter(Boolean))].sort();
-  if (projectFilter && !projects.includes(projectFilter)) {
-    projectFilter = "";
-  }
-  const visibleSessions = projectFilter ? allSessions.filter((s) => s.project === projectFilter) : allSessions;
-  const resolved = resolveViewSelection(visibleSessions);
+  const resolved = resolveViewSelection(allSessions);
 
   const session = resolved?.session || null;
   const rec = resolved?.turn || null;
-  const turnIdx = resolved ? resolved.turnIdx : 0;
   const isRunning = Boolean(rec?._isRunning);
-
-  renderSessionControls(allSessions, visibleSessions, projects, session?.id || "");
-
-  const promptExpanded = Boolean(rec && expandedPromptCallId === rec.call_id);
-  const summaryExpanded = Boolean(rec && expandedSummaryCallId === rec.call_id);
 
   const sig =
     rec && session
       ? JSON.stringify([
           isRunning,
-
-          projectFilter,
-          promptExpanded,
-          summaryExpanded,
           session.id,
           session.turns.map((x) => [x.call_id, x._isRunning ? "running" : x.status, x.provider]),
           rec.call_id,
@@ -625,6 +442,8 @@ function renderState(force = false): void {
           rec.reasoning_effort,
           rec.project,
           rec.session_key,
+          rec.workspace_id,
+          rec.provider_kind,
           rec.thread_id,
           rec.prompt_preview,
           rec.duration_ms,
@@ -637,7 +456,7 @@ function renderState(force = false): void {
           session.allChangedFiles.length,
           rec.tool_calls_count || 0,
         ])
-      : "empty";
+      : disconnected ? "offline" : "empty";
 
   if (!force && sig === lastRenderSig) {
     if (isRunning && rec) {
@@ -647,16 +466,23 @@ function renderState(force = false): void {
   }
   lastRenderSig = sig;
 
-  const cardEl = document.getElementById("sb-card");
-  const countEl = document.getElementById("sb-count");
-  const phaseEl = document.getElementById("sb-phase");
+  const cardEl = document.getElementById("sb-card")!;
   const copyBtn = document.getElementById("sb-copy-thread") as HTMLButtonElement | null;
-  const titleEl = document.getElementById("sb-title");
-  const metaEl = document.getElementById("sb-meta");
-  const promptEl = document.getElementById("sb-prompt");
-  const ctxEl = document.getElementById("sb-ctx");
+  const phase = disconnected && (!rec || isRunning) ? "disconnected" : resolveOrbPhase(isRunning, rec ?? undefined);
+  const label = !rec && !disconnected && (pendingFocusHint || allSessions.length)
+    ? tr("等待会话", "Waiting for chat")
+    : phaseBadgeLabel(phase);
+  const titleEl = document.getElementById("sb-title")!;
+  if (titleEl.textContent !== label) titleEl.textContent = label;
+  const live = isRunning && !disconnected;
+  cardEl.style.setProperty("--phase", phaseColor(phase));
+  const hero = document.getElementById("sb-hero")!;
+  hero.dataset.phase = phase;
+  hero.dataset.live = String(live);
+  orb?.setState(phase);
+
+  const modelButton = document.getElementById("sb-model") as HTMLButtonElement;
   const turnStripEl = document.getElementById("sb-turn-strip");
-  const progEl = document.getElementById("sb-progress");
   const stepsEl = document.getElementById("sb-steps");
   const summaryEl = document.getElementById("sb-summary");
   const filesEl = document.getElementById("sb-files");
@@ -664,40 +490,28 @@ function renderState(force = false): void {
   const footEl = document.getElementById("sb-foot");
 
   const quick=document.getElementById("sb-quick")!
-  if(boundRow?.call_id!==rec?.call_id||!rec||!quick.childNodes.length){
+  if (!rec || boundRow?.call_id !== rec.call_id || !rec.workspace_id || !rec.session_key) {
     ++routeGeneration
     quick.replaceChildren()
+    modelButton.setAttribute("aria-expanded", "false");
   }
-  boundRow=rec
-  document.getElementById("sb-model")!.hidden=!(rec?.session_key&&rec.workspace_id)
+  const sessionLabel = document.getElementById("sb-session")!;
+  sessionLabel.textContent = session
+    ? [session.project, session.sessionKey].filter(Boolean).join(" / ")
+    : "";
+  boundRow = rec;
+  modelButton.hidden = !rec;
+  modelButton.disabled = !(rec?.session_key && rec.workspace_id);
+  modelButton.querySelector(".model-arrow")!.toggleAttribute("hidden", modelButton.disabled);
   if (!rec || !session) {
-    livePhase = "idle";
-    orb?.setState("idle");
-    cardEl?.classList.remove("fg-live-glow");
     liveStartMono = null;
-    liveCallId = null;
     currentCwd = "";
     currentThreadId = "";
     if (copyBtn) copyBtn.hidden = true;
-    if (countEl) countEl.textContent = "0";
-    if (phaseEl) {
-      phaseEl.hidden = false;
-      phaseEl.textContent = t("phaseIdle");
-      phaseEl.style.color = "var(--fg-muted)";
-      phaseEl.style.background = "var(--fg-surface-2)";
-    }
-    if (titleEl) titleEl.textContent = t("orbIdle");
-    if (metaEl) metaEl.textContent = "";
-    if (promptEl) {
-      promptEl.textContent = pendingFocusHint?tr("等待匹配当前聊天","Waiting for matching chat"):allSessions.length?tr("请选择要跟随的会话","Choose a session to follow"):t("orbIdleSub");
-      promptEl.classList.remove("is-expanded");
-    }
-    if (ctxEl) ctxEl.innerHTML = "";
     if (turnStripEl) {
       turnStripEl.hidden = true;
       turnStripEl.innerHTML = "";
     }
-    if (progEl) progEl.innerHTML = "";
     if (stepsEl) stepsEl.innerHTML = "";
     if (summaryEl) summaryEl.innerHTML = "";
     if (filesEl) filesEl.innerHTML = "";
@@ -711,79 +525,19 @@ function renderState(force = false): void {
   if (copyBtn) copyBtn.hidden = !currentThreadId;
 
   const steps = rec.steps || [];
-  const phase = disconnected&&isRunning?"disconnected":resolveOrbPhase(isRunning,rec);
-  const tone = phaseColor(phase);
-  livePhase = phase;
-  orb?.setState(phase);
-  cardEl?.classList.toggle("fg-live-glow", isRunning);
-
-  if (countEl) countEl.textContent = String(steps.length || (isRunning ? 1 : 0));
-  if (phaseEl) {
-    if (isRunning) {
-      phaseEl.hidden = false;
-      phaseEl.textContent = phaseBadgeLabel(phase);
-      phaseEl.style.color = tone;
-      phaseEl.style.background = `color-mix(in srgb, ${tone} 12%, transparent)`;
-    } else {
-      phaseEl.hidden = true;
-    }
-  }
-
-  const turnBadge = session.turns.length > 1 ? `${t("sbTurnTitlePrefix", { n: turnIdx + 1 })}/${session.turns.length} · ` : "";
-
-  if (isRunning) {
-    liveCallId = rec.call_id;
-    liveStartMono = performance.now() - (rec.elapsed_ms || 0);
-    const elapsed = formatDuration(rec.elapsed_ms || 0);
-    if(titleEl)titleEl.textContent=phaseTitle(phase,elapsed);
-    if(metaEl)metaEl.textContent=turnBadge+rec.model;
-    if(progEl)progEl.innerHTML=`<div class="shimmer-bar" style="height:3px;border-radius:3px;background:${tone}"></div>`;
-  } else {
-    liveStartMono = null;
-    liveCallId = null;
-    if (titleEl) titleEl.textContent = phaseTitle(phase, "");
-    if (metaEl) metaEl.textContent = `${turnBadge}${formatDuration(rec.duration_ms)}`;
-    if (progEl) {
-      progEl.innerHTML = `<div class="dot-progress">
-        <div class="dot-pill ${phase === "completed" ? "is-done" : phase==="cancelled"?"":"is-failed"}" style="width:100%"></div>
-      </div>`;
-    }
-  }
-
-  if (promptEl) {
-    promptEl.textContent = rec.prompt_preview || rec.progress_note || shortCwd(rec.cwd);
-    promptEl.dataset.callId = rec.call_id;
-    promptEl.classList.toggle("is-expanded", promptExpanded);
-    promptEl.title = t("sbExpandText");
-  }
-
-  if (ctxEl) {
-    const kind =
-      rec.provider_kind === "deepseek" || rec.provider === "deepseek"
-        ? "deepseek"
-        : rec.provider_kind === "relay" || (rec.provider && rec.provider !== "codex")
-          ? "relay"
-          : "official";
-    const srcPill =
-      kind === "deepseek"
-        ? `<span class="pill pill-deepseek">${escapeHtml(t("providerBadgeDeepseek"))}</span>`
-        : kind === "relay"
-          ? `<span class="pill pill-relay">${escapeHtml(rec.provider && rec.provider !== "relay" ? rec.provider : t("providerBadgeRelay"))}</span>`
-          : `<span class="pill pill-official">${escapeHtml(t("providerBadgeOfficial"))}</span>`;
-    const effortPart = rec.reasoning_effort && rec.reasoning_effort !== "unknown" ? ` · ${rec.reasoning_effort}` : "";
-    const modelPill = rec.model
-      ? `<span class="pill pill-mono">${escapeHtml(rec.model + effortPart)}</span>`
-      : renderModelBadge(rec.model);
-    const projRaw = resolveRecordProject(rec);
-    const projPill = projRaw ? `<span class="pill pill-proj">${escapeHtml(projRaw)}</span>` : "";
-    const sessKeyVal = rec.session_key || session.sessionKey;
-    const sessPill = sessKeyVal ? `<span class="pill pill-sess mono">#${escapeHtml(sessKeyVal)}</span>` : "";
-    const toolPill = rec.tool ? `<span class="pill mono">${escapeHtml(rec.tool)}</span>` : "";
-    const toolCountPill = rec.tool_calls_count
-      ? `<span class="pill mono">${escapeHtml(t("toolCallsCount", { n: rec.tool_calls_count }))}</span>`
-      : "";
-    ctxEl.innerHTML = `${srcPill}${modelPill}${projPill}${sessPill}${toolPill}${toolCountPill}`;
-  }
+  liveStartMono = isRunning ? performance.now() - (rec.elapsed_ms || 0) : null;
+  const source = rec.provider_kind === "deepseek" || rec.provider === "deepseek"
+    ? t("providerBadgeDeepseek")
+    : rec.provider_kind === "relay" || (rec.provider && rec.provider !== "codex")
+      ? rec.provider && rec.provider !== "relay" ? rec.provider : t("providerBadgeRelay")
+      : t("providerBadgeOfficial");
+  const modelDetails = [
+    source,
+    rec.reasoning_effort !== "unknown" ? rec.reasoning_effort : "",
+    modelButton.disabled ? "" : tr("模型与额度", "Model & quotas"),
+  ].filter(Boolean).map((part) => `<span>${escapeHtml(part!)}</span>`).join("");
+  document.getElementById("sb-model-info")!.innerHTML =
+    `${escapeHtml(rec.model || "default")}<small class="model-meta">${modelDetails}</small>`;
 
   if (turnStripEl) {
     if (session.turns.length > 1) {
@@ -823,25 +577,25 @@ function renderState(force = false): void {
   if (stepsEl) {
     const shown = steps.slice(-6);
     stepsEl.innerHTML = shown.length
-      ? `<div class="step-list">${shown
-          .map((step, i) => {
-            const active = isRunning && i === shown.length - 1;
-            const iconHtml = active ? stepKindIcon(step.kind) : ICONS.check;
-            const iconColor = active ? tone : "var(--fg-ok)";
-            return `<div class="step-item ${active ? "is-active" : ""}">
-              <span class="step-icon ${active ? "is-pulse" : ""}" style="color:${iconColor};">${iconHtml}</span>
-              <span class="step-label" title="${escapeHtml(step.label)}">${escapeHtml(step.label)}</span>
-              <span class="mono subtle step-time">${escapeHtml(formatClockTime(step.ts))}</span>
-            </div>`;
-          })
-          .join("")}</div>`
+      ? `<h3 class="section-label">${ICONS.chart}${tr("执行过程", "Activity")}<span class="count">${steps.length}</span></h3>
+        <ol class="timeline">${shown.map((step, i) => {
+          const last = i === shown.length - 1;
+          const active = last && live;
+          const stopped = last && !live && phase !== "completed";
+          const icon = active ? stepKindIcon(step.kind) : stopped ? ICONS.history : ICONS.check;
+          return `<li class="event ${active ? "live" : stopped ? "stopped" : ""}">
+            <span class="node">${icon}</span>
+            <span class="event-label">${escapeHtml(step.label)}</span>
+            <time>${escapeHtml(formatClockTime(step.ts))}</time>
+          </li>`;
+        }).join("")}</ol>`
       : "";
   }
 
   if (summaryEl) {
     summaryEl.innerHTML =
       !isRunning && rec.summary_preview
-        ? `<div class="sb-summary ${summaryExpanded ? "is-expanded" : ""}" data-summary-call="${escapeHtml(rec.call_id)}" title="${escapeHtml(t("sbExpandText"))}">${renderLightMarkdown(rec.summary_preview)}</div>`
+        ? `<div class="sb-summary session-result"><h3 class="section-label">${ICONS.spark}${tr("执行结果", "Result")}</h3>${renderLightMarkdown(rec.summary_preview)}</div>`
         : "";
   }
 
@@ -861,14 +615,18 @@ function renderState(force = false): void {
 
   if (footEl) {
     const tokensText = rec.token_usage ? renderTokenBreakdown(rec.token_usage) : "";
-    const leftParts = [rec.sandbox, shortCwd(rec.cwd)].filter(Boolean).join(" · ");
+    const leftParts = [
+      rec.tool,
+      rec.tool_calls_count ? t("toolCallsCount", { n: rec.tool_calls_count }) : "",
+      rec.sandbox, shortCwd(rec.cwd),
+    ].filter(Boolean).join(" · ");
     const right =
       isRunning && !disconnected && !rec.cancelling && rec.job_id
         ? `<button type="button" class="btn btn-danger" data-cancel="${escapeHtml(rec.job_id)}">${escapeHtml(t("cancel"))}</button>`
         : "";
     footEl.innerHTML = `
       <div style="display:grid;gap:3px;min-width:0;flex:1;">
-        <span>${escapeHtml(leftParts || rec.tool)}</span>
+        <span class="sb-context">${ICONS.clock}<span id="sb-elapsed">${formatDuration(isRunning ? rec.elapsed_ms || 0 : rec.duration_ms)}</span><span>${escapeHtml(leftParts)}</span></span>
         ${tokensText ? `<div class="tokens">${tokensText}</div>` : ""}
       </div>
       ${right}`;
@@ -887,9 +645,9 @@ function scheduleNextPoll(): void {
   }, intervalMs);
 }
 
-function focus(hint: FocusHint | null, workspace = "") {
+function focus(hint: FocusHint, workspace = "") {
   ++pollGeneration;
-  selectedSessionId = projectFilter = lastFocusedTopCallId = "";
+  selectedSessionId = lastFocusedTopCallId = "";
   selectedTurnCallId = null;
   pendingFocusHint = hint;
   scope = workspace && hint?.session_key ? { workspace_id: workspace, session_key: hint.session_key } : null;
@@ -902,6 +660,7 @@ function hostFocus(ctx: unknown) {
   if (typeof data?.session_key !== "string") return;
   const key = JSON.stringify([data.workspace_id, data.session_key]);
   if (key === hostBinding) return;
+  hasFocusSignal = true;
   hostBinding = key;
   focus({ session_key: data.session_key }, data.workspace_id);
 }
@@ -933,48 +692,18 @@ async function fetchTelemetry() {
   }
 }
 
-root.addEventListener("change", (event) => {
-  const projSel = (event.target as HTMLElement).closest("#sb-proj-select") as HTMLSelectElement | null;
-  if (projSel && snapshot) {
-    pendingFocusHint = null;
-    selectedSessionId = "";
-    projectFilter = projSel.value;
-    selectedTurnCallId = null;
-    renderState(true);
-    return;
-  }
-  const select = (event.target as HTMLElement).closest("#sb-session-select") as HTMLSelectElement | null;
-  if (!select || !snapshot) return;
-  pendingFocusHint = null;
-  selectedSessionId = select.value;
-  selectedTurnCallId = null;
-  renderState(true);
-});
-
 root.addEventListener("click", async (event) => {
-  const promptTarget = (event.target as HTMLElement).closest("#sb-prompt") as HTMLElement | null;
-  if (promptTarget && promptTarget.dataset.callId) {
-    const cid = promptTarget.dataset.callId;
-    expandedPromptCallId = expandedPromptCallId === cid ? null : cid;
-    renderState(true);
-    return;
-  }
-  const summaryTarget = (event.target as HTMLElement).closest("[data-summary-call]") as HTMLElement | null;
-  if (summaryTarget && summaryTarget.dataset.summaryCall) {
-    const cid = summaryTarget.dataset.summaryCall;
-    expandedSummaryCallId = expandedSummaryCallId === cid ? null : cid;
-    renderState(true);
-    return;
-  }
-
   const button = (event.target as HTMLElement).closest("button");
   if (!button) return;
   if(button.id==="sb-model"&&boundRow){
     const panel=document.getElementById("sb-quick")!
-    if(panel.childNodes.length){++routeGeneration;panel.replaceChildren()}else void quickModel(boundRow)
+    button.setAttribute("aria-expanded", String(!panel.childNodes.length));
+    if (panel.childNodes.length) {
+      ++routeGeneration;
+      panel.replaceChildren();
+    } else void quickModel(boundRow);
     return
   }
-  if(button.id==="sb-auto-btn"){focus(null);return}
   if (button.dataset.turnCall) {
     selectedTurnCallId = button.dataset.turnCall;
     renderState(true);
@@ -1008,11 +737,9 @@ root.addEventListener("click", async (event) => {
 onLangChange(() => mountShell());
 
 window.setInterval(() => {
-  if (document.hidden || liveStartMono === null || !liveCallId) return;
-  const titleEl = document.getElementById("sb-title");
-  if (!titleEl) return;
-  const elapsed = formatDuration(performance.now() - liveStartMono);
-  titleEl.textContent = phaseTitle(livePhase, elapsed);
+  if (document.hidden || liveStartMono === null) return;
+  const clock = document.getElementById("sb-elapsed");
+  if (clock) clock.textContent = formatDuration(performance.now() - liveStartMono);
 }, 250);
 
 document.addEventListener("visibilitychange", () => {
@@ -1032,23 +759,28 @@ app.ontoolinput = ({ arguments: rawArgs }) => {
     project: typeof rawArgs.project === "string" ? rawArgs.project : null,
   };
   if (hint.thread_id || hint.session_key || hint.project) {
+    hasFocusSignal = true;
+    hostBinding = "";
     focus(hint);
   }
 };
 
-app.ontoolresult=(result)=>{
- const hint=extractStructuredPayload<TelemetrySnapshot>(result)?.focus
- if(hint&&!hostBinding&&!scope)focus(hint)
- else void fetchTelemetry()
-}
+app.ontoolresult = (result) => {
+  // Some hosts deliver only results. A late result must not override a chat switch.
+  const hint = extractStructuredPayload<TelemetrySnapshot>(result)?.focus;
+  if (hint && !hasFocusSignal) focus(hint);
+  else void fetchTelemetry();
+};
 
 app.onhostcontextchanged = (ctx) => {
-  applyThemeFromContext(ctx);hostFocus(ctx);
+  applyThemeFromContext(ctx);
+  hostFocus(ctx);
   orb?.redraw();
 };
 
 mountShell();
 await app.connect();
-applyThemeFromContext(app.getHostContext());hostFocus(app.getHostContext());
+applyThemeFromContext(app.getHostContext());
+hostFocus(app.getHostContext());
 orb?.redraw();
-void fetchTelemetry();
+if (!pollGeneration) void fetchTelemetry();

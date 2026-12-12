@@ -17,3 +17,8 @@ venv/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Python release artifacts
+/build/
+/dist/
+/*.egg-info/

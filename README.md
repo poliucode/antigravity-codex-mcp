@@ -2,7 +2,7 @@
 
 # Antigravity Codex MCP (`antigravity-codex-mcp`)
 
-**让 Google Antigravity（尤其是 Orchestrator 编排模式）无缝调度本机官方 OpenAI Codex，内置右侧 Frosted Graphite 监控面板、3D 旋转连线粒子球与中英文实时切换**
+**在 Antigravity 里调用本机 Codex 和兼容模型，按会话跟踪任务、管理模型路由与账户额度。**
 
 **简体中文** · [English](./README.en.md)
 
@@ -23,63 +23,25 @@
 1. **模型接入**支持官方 Codex 和 OpenAI 兼容服务。为不同账户建立不同连接 ID，可用环境变量引用密钥。兼容服务会收到请求内容及允许读取的工具结果。仅向可信服务授予工作区权限。
 2. **模型选择**按问答和编码设置默认值。搜索名称、连接或模型 ID，点击星标收藏。选择立即保存，已发出的任务继续使用原路由。受限制的编码模型不能选为可写任务默认值。
 3. **额度中心**分别显示 Codex 订阅窗口、DeepSeek 官方钱包和 OpenRouter 官方账户余额。模型目录缓存 5 分钟，额度缓存 60 秒。网关的调用和 Token 数来自本机保留的遥测记录。余额缺失不等于余额为零。
-4. **右侧面板**通过 `codex_open_status` 传入与执行请求相同的 `session_key`，需要时传入 `thread_id` 消除歧义。一个项目内每个聊天应使用不同的键。宿主没有提供切换信号时，可通过「跟随中」重新绑定。侧栏只在稳定的工作区和会话键可用时允许选择会话模型，重启后恢复默认。显式线程优先，其次为强制默认、显式模型、会话覆盖、任务默认。跨供应商不会自动传递对话历史。
+4. **右侧面板**通过 `codex_open_status` 传入与执行请求相同的 `session_key`，需要时传入 `thread_id` 消除歧义。一个项目内每个聊天应使用不同的键。侧栏自动跟随宿主提供的会话，未能唯一定位时等待会话信息。宿主没有提供切换信号时，在当前聊天中用相同的 `session_key` 再次调用 `codex_open_status`。侧栏只在稳定的工作区和会话键可用时允许选择会话模型，重启后恢复默认。显式线程优先，其次为强制默认、显式模型、会话覆盖、任务默认。跨供应商不会自动传递对话历史。
 
 官方连接通过本机 `codex app-server --stdio` 调用。外部模型、目录与额度查询可能直接访问配置的远端 API。遥测默认保存在 `~/.gemini/config/codex-mcp-telemetry.jsonl`。请遵守各供应商的使用条款。
 
-### 右侧会话面板
+### 4.0 界面
 
-粒子球根据排队、连接、思考、检索、读取、写入、命令、测试、输出、重试、取消和结果事件变形。任务缺少阶段信号时显示「处理中」。下方为历史版本界面参考。
+以下截图使用模拟数据。概览将当前任务、关键指标、近七天趋势、模型调用分布和最近调用放在同一页。趋势图支持切换调用数和 Token 量，展开分布可查看模型明细。
 
-![Codex Monitor Right Sidebar](./docs/images/dashboard-sidebar.png)
+![浅色工作台](./docs/images/dashboard-light.png)
 
-### 2. Codex 官方 5 小时额度 & 周额度实时监控（28px 环形微仪表 · 中英切换）
+[查看深色工作台](./docs/images/dashboard-dark.png) · [模型接入与权限](./docs/images/dashboard-providers.png) · [账户额度](./docs/images/quota-overview.png)
 
-直接通过 OpenAI 官方本地 `codex app-server --stdio` 的原生 **`account/rateLimits/read`** RPC 读取订阅配额（**零逆向、零抓包、不接触凭证**），内置 60 秒本地内存缓存，全程经由 `app`-only 工具 `codex_app_quota` 拉取，**不消耗主模型 Token**：
+**模型选择**中，问答和编码各有一组模型与推理等级。默认策略「缺省时使用」保留请求指定的模型。「强制使用」会覆盖新请求中的显式模型，已绑定线程仍沿用原引擎。设置保存在 `~/.gemini/config/codex-mcp-settings.json`，无需改写 `~/.codex/config.toml`。
 
-- **5 小时滑动窗口额度**：实时展示剩余百分比、已用占比、语义水位条（正常蓝 / `>=70%` 暖琥珀 / `>=90%` 珊瑚红）及精确重置倒计时（如 `2h 18m 后重置`）。
-- **周额度（7 天窗口）**：实时展示剩余与已用占比，以及精确重置日期时间（如 `12-03 20:27 重置`）。
-- **订阅与免费重置券**：自动识别当前官方订阅类型（如 `PLUS` / `PRO` / `TEAM`）与官方赠送的免费重置券次数；若开启 `CODEX_ALLOW_API_KEY=1` 走官方 API Key 按量计费，则自动友好提示无窗口限制。
+![按提供方分组的模型菜单](./docs/images/dashboard-models.png)
 
-![Official Codex Quota](./docs/images/quota-overview.png)
+**当前会话**自动跟随聊天。粒子球旁只显示阶段，具体步骤、结果和文件放在下方。点击模型行查看额度或设置会话模型。没有稳定会话标识时，该操作不可用。
 
-### 3. 左侧全局大盘 — 浅色主题（Light）
-
-![Codex Monitor Light](./docs/images/dashboard-light.png)
-
-### 4. 左侧全局大盘 — 深色主题（Dark）
-
-![Codex Monitor Dark](./docs/images/dashboard-dark.png)
-
-### 5. 模型源（Providers）、UI 默认路由与 DeepSeek / 第三方中转支持（v3.0–v3.4）
-
-支持在不改写 `~/.codex/config.toml`、完全不干扰官方 Codex 通道的前提下，通过独立双引擎扩展**第三方 OpenAI 兼容 API（内置 DeepSeek 官方预设 + 任意中转站）**，现已支持**只读代码分析（`codex_ask` + `cwd`）与工作区读写编码（`codex_run_task` / `codex_start_task`）**，并可在前端直接切换默认路由：
-
-- **UI 双通道默认模型与推理等级选择（v3.4+）**：在 `Codex Monitor` 概览页与「本地模型矩阵」中，可分别为**问答（`codex_ask`）**和**编码任务（`codex_run_task` / `codex_start_task`）**指定官方 Codex 或第三方中转站默认模型及推理强度，并支持 `缺省时使用（Fallback）` 与 `强制使用（Force，锁定覆盖主 Agent 传参）` 两种生效策略；配置持久化于本机 `~/.gemini/config/codex-mcp-settings.json`，零改动 `~/.codex/config.toml`。
-
-- **零外部依赖标准库客户端 + 本地 Tool-Calling Agent 循环（`codex_mcp/providers.py`、`codex_mcp/agent_tools.py`）**：原生支持 `/v1/chat/completions` SSE 流式与非流式 JSON 兼容响应、DeepSeek `reasoning_content` 跨轮思考链保留、历史工具输出自动折叠，以及工作区隔离工具集（只读 `list_dir` / `read_file` / `search_files` 与读写 `write_file` / `edit_file` / `delete_file` / 可中断 `run_command`），并严格保护 `.git/` 目录、拦截高危命令与接入 Git 变更审计。
-- **密钥隔离与细粒度权限控制**：配置独立保存于本机 `~/.gemini/config/codex-mcp-providers.json`（支持 `env:VAR_NAME` 环境变量引用与脱敏返回，**主大模型永不接触明文 Key**）；可在前端弹窗单独配置每个模型源的工具权限 `tool_mode`（`读写+命令` / `仅读写` / `仅只读` / `纯文本`）与最大轮次 `max_tool_rounds`，并在「系统与线程」开关中心提供全局工作区写入与命令执行总开关。
-- **全链路统一监控与会话分类管理**：所有第三方/中转调用与官方 Codex 一样进入 `TelemetryStore`，记录工具调用次数并联动 16 态粒子球；「调用历史」支持**按项目筛选**与**按会话（`thread_id`）分组折叠**；MCP 默认以临时会话（`ephemeral: true`）运行并支持 `session_key` 自动复用线程，不再向 Codex 客户端「最近」列表刷屏。
-
-![Codex Monitor Providers](./docs/images/dashboard-providers.png)
-
-### 6. Antigravity 实景使用效果（Real-World Usage）
-
-在 Google Antigravity Orchestrator 真实编排多阶段开发任务时，右侧 `Codex Status` 边栏与主监控视图 `Codex Monitor` 的联动实拍：
-
-- **Antigravity + 右侧 `Codex Status` 实时编排分屏**：主对话保持干净进度编排，右侧边栏紧凑展示 16 态粒子球、引擎/模型标签、会话标签（`#session_key`）与步骤时间线：
-
-![Real Usage Sidebar](./docs/images/real-usage-sidebar.jpg)
-
-- **`Codex Monitor` 全局监控实时运行态**：实时刷新任务进度、步骤明细、OpenAI 官方 5 小时/周额度与 7 天消耗趋势：
-
-![Real Usage Monitor](./docs/images/real-usage-monitor.jpg)
-
-**核心功能说明**：
-- **线性图标体系与克制微动效**：统一 `1.5px` 线性 SVG 图标、刷新 360° 旋动、复制弹性变绿 `✓`、玻璃流光进度条、卡片微浮与 DOM 签名脏检查（零闪烁）。
-- **Codex 官方 5 小时额度 & 周额度**：通过 OpenAI 官方原生 `account/rateLimits/read` RPC 直接读取（60 秒缓存，零逆向），配 28px SVG 环形微仪表、重置倒计时与免费重置券统计。
-- **KPI 指标与近 7 天趋势**：近 7 天柱状图配 3 条参考虚线、纵向微渐变、自定义毛玻璃悬浮 Tooltip 与 **`调用数 / Token 量`** 切换，并与右侧卡片等高对齐。
-- **官方协议与环境健康卡**：实时展示 `codex app-server --stdio` 协议状态、官方认证模式、无外部代理状态与本机 JSONL 存储说明；在「系统与线程」中可管理本机模型矩阵与活跃线程（全通过 `app`-only 工具轮询，**不消耗主模型 Token**）。
+![右侧会话面板](./docs/images/dashboard-sidebar.png)
 
 ---
 
@@ -90,16 +52,18 @@ flowchart LR
     subgraph AGY["Google Antigravity (Orchestrator)"]
         P["Planner (强推理规划)<br/>读取 codex-orchestrator Rule"]
         E["Executor (轻量执行/验收)<br/>遵循 codex-orchestration Skill"]
-        UI["右侧辅助面板<br/>Codex Monitor (3D 粒子球 · 中英切换)"]
+        UI["模型工作台与当前会话<br/>Codex Monitor · Codex Status"]
     end
 
     subgraph MCP["antigravity-codex-mcp (零依赖 Python)"]
-        SRV["run_server.py<br/>MCP Tools + ui://dashboard.html"]
+        SRV["run_server.py<br/>MCP Tools + MCP Apps"]
         PKG["codex_mcp/ 模块包<br/>client · discovery · git_audit · telemetry"]
     end
 
     CODEX["本机 OpenAI 官方 Codex<br/>codex app-server --stdio<br/>(官方进程直连，零代理)"]
 
+    API["可选的 OpenAI 兼容服务"]
+    PKG <-->|"授权请求与工具结果"| API
     P -->|"拆解并委派复杂编码 / 评审"| E
     E <-->|"MCP stdio (精简 JSON 省 Token)"| SRV
     SRV <--> UI
@@ -115,13 +79,17 @@ flowchart LR
 - Python **3.11+**（推荐 Python 3.13，**零外部依赖**，无需 `pip install`）
 - 本机已安装并登录 **OpenAI 官方 Codex**（桌面版或 CLI 均可，确认 `codex login` 状态正常）
 
-### 2. 克隆仓库并注册 MCP
+### 2. 安装或升级至 4.0
+
+下载 [v4.0.0 发布包](https://github.com/poliucode/antigravity-codex-mcp/releases/tag/v4.0.0) 中的源码并解压，或运行以下命令。源码自带构建好的界面，运行服务无需安装 Node.js。
 
 ```powershell
-git clone https://github.com/poliucode/antigravity-codex-mcp.git
+git clone --branch v4.0.0 --depth 1 https://github.com/poliucode/antigravity-codex-mcp.git
+cd antigravity-codex-mcp
+python run_server.py --doctor
 ```
 
-打开 Antigravity 全局 MCP 配置文件 `~/.gemini/config/mcp_config.json`，参考 [examples/mcp_config.json](./examples/mcp_config.json) 添加 `"codex"` 服务（将路径替换为实际克隆路径）：
+参考 [MCP 配置示例](./examples/mcp_config.json)，在 `~/.gemini/config/mcp_config.json` 中添加或更新 `codex`，将脚本路径换为解压或克隆后的绝对路径。
 
 ```json
 {
@@ -131,36 +99,16 @@ git clone https://github.com/poliucode/antigravity-codex-mcp.git
       "args": [
         "C:/path/to/antigravity-codex-mcp/run_server.py"
       ],
-      "enabled": true,
-      "tools": {
-        "codex_list_models": { "approval_mode": "approve" },
-        "codex_ask": { "approval_mode": "approve" },
-        "codex_run_task": { "approval_mode": "approve" },
-        "codex_start_task": { "approval_mode": "approve" },
-        "codex_task_status": { "approval_mode": "approve" },
-        "codex_cancel_task": { "approval_mode": "approve" },
-        "codex_manage_threads": { "approval_mode": "approve" },
-        "codex_open_monitor": { "approval_mode": "approve" },
-        "codex_open_status": { "approval_mode": "approve" },
-        "codex_get_telemetry": { "approval_mode": "approve" },
-        "codex_clear_telemetry": { "approval_mode": "approve" },
-        "codex_app_health": { "approval_mode": "approve" },
-        "codex_app_quota": { "approval_mode": "approve" },
-        "codex_app_providers": { "approval_mode": "approve" },
-        "codex_app_settings": { "approval_mode": "approve" },
-        "codex_app_models": { "approval_mode": "approve" },
-        "codex_app_threads": { "approval_mode": "approve" }
-      }
+      "disabled": false,
+      "timeoutSeconds": 180
     }
   }
 }
 ```
 
-运行一键环境自检：
+也可安装发布页提供的 wheel，使用同一个 Python 解释器运行 `python -m run_server --doctor`，并将上面的 `args` 改为 `["-m", "run_server"]`。
 
-```powershell
-python run_server.py --doctor
-```
+从 3.x 升级时，先等在途任务结束，再更新文件。保留本机账户和设置文件，重启 MCP 服务并重新打开面板。
 
 ### 3. 开启 Orchestrator 自主分派（推荐）
 将仓库自带的规则与 Skill 模板复制到你的 Antigravity 全局配置目录：
@@ -187,13 +135,13 @@ python run_server.py --doctor
 | `codex_task_status` | 状态查询 | Model | 查询异步任务实时进度、模型、耗时与最终结果 |
 | `codex_cancel_task` | 任务控制 | Model + App | 中断运行中的异步任务 |
 | `codex_manage_threads` | 会话管理 | Model | 查看活跃 `thread_id`（按项目分组）、关闭单个线程或整项目线程（`close_project`），或重置 `app-server` |
-| `codex_open_monitor` | Dashboard | Model + 左侧全局 | 打开完整全局 **Codex Monitor**（5h/周官方额度、KPI、7 天趋势、历史、线程管控） |
-| `codex_open_status` | Sidebar | Model + 右侧面板 | 在右侧辅助面板打开极简 **Codex Status**（仅展示当前任务执行进度与 16 态变形粒子球） |
+| `codex_open_monitor` | Dashboard | Model + 左侧全局 | 打开模型工作台，查看趋势、模型路由、账户额度、连接与线程 |
+| `codex_open_status` | Sidebar | Model + 右侧面板 | 跟随当前会话，显示状态、执行步骤、结果和变更文件 |
 | `codex_get_telemetry` | 数据拉取 | App-only | 供面板轮询实时在途调用、7 天趋势、统计与历史（零主模型 Token） |
 | `codex_clear_telemetry` | 数据清理 | App-only | 清空本地持久化遥测记录 |
 | `codex_app_health` | 健康诊断 | App-only | 供面板展示官方协议直连状态、认证模式、二进制路径与 UI 产物健康度 |
-| `codex_app_quota` | 官方额度 | App-only | 通过官方 `account/rateLimits/read` 读取 5 小时额度与周额度（60s 缓存，零主模型 Token） |
-| `codex_app_providers` | 模型源管控 | App-only | 供「模型源」面板增删改查、启用开关、连通性测试及拉取中转可用模型列表（API Key 自动脱敏且对主模型不可见） |
+| `codex_app_quota` | 官方额度 | App-only | 读取官方订阅窗口，使用 `view=accounts` 查询各账户用量与余额 |
+| `codex_app_providers` | 模型源管控 | App-only | 供「模型接入」面板增删改查、启用开关、连通性测试及拉取中转可用模型列表（API Key 自动脱敏且对主模型不可见） |
 | `codex_app_settings` | 功能开关 | App-only | 供「系统与线程」面板读写通用可扩展开关配置（如额度显示开关、DeepSeek 余额显示、首屏实时刷新、默认临时会话等） |
 | `codex_app_models` | 模型列表 | App-only | 供「系统与线程」面板读取本机 Codex 模型矩阵 |
 | `codex_app_threads` | 线程管控 | App-only | 供「系统与线程」面板列出、关闭或重置 `app-server` 线程 |
@@ -218,17 +166,29 @@ python run_server.py --doctor
 
 ---
 
-## 二次开发与测试
+## 构建参数与测试
 
-```powershell
-# 运行 Python 单元测试（零依赖）
+在仓库根目录执行，推荐 Python 3.13 和 Node.js 22。完整构建将三个单文件 HTML 写入 `ui/dist/`。最后一条命令单独构建调试版侧栏，输出到仓库的 `build/debug/`。
+
+```sh
 python -m unittest discover -s tests -v
-
-# 修改 ui/src/ 后重新打包单文件 UI
-cd ui && npm install && npm run build
+npm --prefix ui ci
+npm --prefix ui test
+npm --prefix ui run build
+npm --prefix ui run build -- --target sidebar --outdir ../build/debug --no-minify
 ```
 
-版本变更记录请参见 [CHANGELOG.md](./CHANGELOG.md)。
+| 参数 | 默认值 | 用途 |
+| --- | --- | --- |
+| `--target` | `all` | 可选 `dashboard`、`sidebar`、`card`（旧宿主兼容卡片） |
+| `--outdir` | `dist` | 相对 `ui/` 的目录或绝对路径，不改变服务读取路径 |
+| `--no-minify` | 关闭 | 保留可读的 JavaScript，便于调试 |
+
+在 GitHub Actions 的 **Build UI → Run workflow** 选择 `target` 与 `minify`，完成后在该次运行的 Artifacts 下载 HTML。该操作不会发布新版本。
+
+在完整 UI 构建后，运行 `python -m pip install build` 和 `python -m build`，在根目录 `dist/` 获取源码包和 wheel。生产页面由 MCP 宿主加载。离线交互演示可单独运行 `npm --prefix ui/studio ci` 和 `npm --prefix ui/studio run build`，打开 `ui/studio/dist/dashboard/index.html` 或 `ui/studio/dist/sidebar/index.html`，演示仅使用模拟数据。
+
+版本变更见 [更新日志](./CHANGELOG.md)。
 
 ## 任务与数据边界
 

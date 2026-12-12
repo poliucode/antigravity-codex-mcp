@@ -1,13 +1,15 @@
+import { version } from "../package.json";
 import {tr,accountsHTML,modelRows,type Account} from "./workbench.js";
 import { App } from "@modelcontextprotocol/ext-apps";
-import { onLangChange, t, toggleLang } from "./i18n.js";
+import { getLang, onLangChange, t, toggleLang } from "./i18n.js";
 import { ICONS, stepKindIcon } from "./icons.js";
 import { renderLightMarkdown } from "./markdown.js";
-import {phaseTitle,phaseColor,phaseBadgeLabel, ParticleOrb, resolveOrbPhase, type OrbState } from "./particle-orb.js";
+import { modelMix, trendPlot, type ChartMetric } from "./monitor.js";
+import { sessionWave } from "./session-wave.js";
+import { phaseColor, phaseBadgeLabel, ParticleOrb, resolveOrbPhase } from "./particle-orb.js";
 import {
   applyThemeFromContext,
   buildThreadToSessionMap,
-  CODEX_MARK_SVG,
   copyWithFeedback,
   escapeHtml,
   extractStructuredPayload,
@@ -41,7 +43,6 @@ import {
   type QuotaPayload,
   type QuotaWindow,
   type SettingsPayload,
-  type TelemetryDay,
   type TelemetryRecord,
   type TelemetrySnapshot,
   type ThreadListPayload,
@@ -49,39 +50,9 @@ import {
 
 const DASHBOARD_CSS = `
 ${FROSTED_BASE_CSS}
-body { padding: clamp(10px, 2vw, 20px); }
-.dash-wrap { container-type: inline-size; max-width: 1080px; margin: 0 auto; }
-.dash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.dash-wrap { container-type: inline-size; min-width: 0; }
+.dash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .dash h1, .dash h2, .dash h3, .dash p { margin: 0; }
-.topbar-inner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 15px; }
-.brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: -0.01em; }
-.topbar-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 15px; border-top: 1px solid var(--fg-border); overflow-x: auto; }
-.nav-tabs { display:flex; gap:16px; flex-wrap:wrap; }
-.picker-row {display:flex; gap:8px;align-items:center; margin:6px 0}
-.picker-row [data-pick]{min-width:0;flex:1; text-align:left; background:var(--fg-surface-2);color:inherit; border:1px solid var(--fg-border);padding:12px;border-radius:12px;cursor:pointer;overflow-wrap:anywhere}
-.picker-row [data-pick]:hover,.picker-row [data-pick][aria-pressed=true]{border-color:var(--fg-accent);background:color-mix(in srgb,var(--fg-accent) 9%,transparent)}
-.picker-row [disabled]{opacity:.58;cursor:not-allowed}
-.picker-row .muted{margin-top:5px}
-#wallets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));gap:12px}
-#model-search{min-width:0;flex:1}
-
-.nav-tab {
-  position: relative; display: inline-flex; align-items: center; gap: 6px;
-  padding: 9px 2px; border: 0; background: transparent;
-  color: var(--fg-muted); font: 550 12.5px/1.2 var(--fg-sans); cursor: pointer;
-  white-space: nowrap; transition: color 150ms ease;
-}
-.tab-badge {
-  padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-weight: 650;
-  background: color-mix(in srgb, var(--fg-accent) 12%, transparent);
-  color: var(--fg-accent);
-}
-.nav-tab:hover { color: var(--fg-text); }
-.nav-tab[aria-selected="true"] { color: var(--fg-text); font-weight: 650; }
-.nav-tab[aria-selected="true"]::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
-  border-radius: 2px; background: var(--fg-accent);
-}
 .dashboard-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 .dashboard-tab[hidden] { display: none !important; }
 #live-overview:empty { display: none; }
@@ -90,22 +61,6 @@ body { padding: clamp(10px, 2vw, 20px); }
 .section-title { display: inline-flex; align-items: center; gap: 7px; }
 .section-title .icon-md, .section-title .icon-sm { color: var(--fg-accent); opacity: 0.9; }
 .section h2 { font-size: 13px; font-weight: 650; letter-spacing: -0.005em; }
-
-.kpi-grid { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.kpi-card { display: grid; align-content: start; gap: 4px; padding: 13px 14px; }
-.kpi-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.kpi-card h2 { color: var(--fg-muted); font-size: 11.5px; font-weight: 600; }
-.kpi-icon { color: var(--fg-muted); opacity: 0.48; transition: opacity 180ms ease, color 180ms ease, transform 180ms ease; }
-.kpi-card:hover .kpi-icon { opacity: 0.95; color: var(--fg-accent); transform: scale(1.07); }
-.kpi-value { font: 700 20px/1.2 var(--fg-mono); overflow-wrap: anywhere; padding-top: 2px; }
-.kpi-model { font-size: 15px; }
-.kpi-foot { font-size: 11.5px; color: var(--fg-subtle); }
-.kpi-card .vial-track { margin: 4px 0 2px; }
-
-.bento { display: grid; gap: 12px; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: stretch; }
-.bento-col { display: grid; gap: 12px; min-width: 0; }
-#overview-chart { height: 100%; }
-#overview-chart > .section { height: 100%; display: flex; flex-direction: column; }
 
 .call, .local-model, .thread, .hist-row {
   min-width: 0; padding: 10px 12px;
@@ -116,36 +71,6 @@ body { padding: clamp(10px, 2vw, 20px); }
 .call-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .call p, .hist-body p, .local-model p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .call-meta { font-size: 11.5px; color: var(--fg-muted); }
-
-.orb-hero { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; padding: 14px 15px; min-width: 0; overflow: hidden; }
-#orb-progress, #orb-steps { min-width: 0; overflow: hidden; }
-.orb-hero-top { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
-.orb-canvas-wrap { width: 76px; height: 76px; flex: none; display: grid; place-items: center; }
-.orb-head-info { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.orb-title-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.orb-title-left { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-.orb-title { font-size: 14px; font-weight: 650; color: var(--fg-text); letter-spacing: -0.01em; }
-.phase-chip {
-  display: inline-flex; align-items: center; padding: 1.5px 8px; border-radius: 999px;
-  font-size: 11px; font-weight: 600;
-}
-.orb-pct { font-size: 12px; color: var(--fg-muted); flex: none; }
-.orb-sub {
-  font-size: 11.5px; line-height: 1.45; color: var(--fg-muted);
-  white-space: normal; overflow-wrap: anywhere; word-break: break-word;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.orb-ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
-.orb-ctx:empty { display: none; }
-
-.dot-progress { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
-.dot-pill {
-  height: 6px; border-radius: 999px;
-  background: var(--fg-text); opacity: 0.72;
-  transition: width 280ms cubic-bezier(.22,1,.36,1), background 200ms ease;
-}
-.dot-ticks { display: flex; flex: 1; justify-content: space-between; align-items: center; gap: 4px; }
-.dot-tick { width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--fg-border-strong); }
 
 .orb-step-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
 .orb-step-item {
@@ -163,52 +88,6 @@ body { padding: clamp(10px, 2vw, 20px); }
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .orb-step-ts { flex: none; white-space: nowrap; font-size: 10.5px; margin-top: 1px; }
-.orb-hero-foot {
-  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
-  padding-top: 8px; border-top: 1px solid var(--fg-border);
-  font-size: 11.5px; color: var(--fg-subtle);
-}
-
-.chart-stage { position: relative; flex: 1; display: flex; flex-direction: column; padding: 18px 0 4px; min-height: 176px; }
-.chart-gridlines {
-  position: absolute; left: 0; right: 0; top: 36px; bottom: 26px;
-  display: flex; flex-direction: column; justify-content: space-between; pointer-events: none;
-}
-.chart-gridlines i { display: block; border-top: 1px dashed var(--fg-border); }
-.chart-bars { position: relative; z-index: 1; flex: 1; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; align-items: end; }
-.chart-col { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; height: 100%; }
-.chart-val { font-size: 11px; color: var(--fg-subtle); }
-.chart-col.is-today .chart-val { color: var(--fg-text); font-weight: 650; }
-.chart-bar-wrap { width: 100%; flex: 1; min-height: 110px; display: flex; align-items: flex-end; justify-content: center; }
-.chart-bar {
-  width: 100%; max-width: 28px; border-radius: 7px 7px 3px 3px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--fg-bar-1) 56%, var(--fg-surface-2)), color-mix(in srgb, var(--fg-bar-1) 34%, var(--fg-surface-2)));
-  transition: height 260ms cubic-bezier(.22,1,.36,1), filter 160ms ease, transform 160ms ease;
-}
-.chart-col.is-today .chart-bar {
-  background: linear-gradient(180deg, var(--fg-bar-1), color-mix(in srgb, var(--fg-bar-1) 78%, #1d4ed8));
-}
-.chart-col:hover .chart-bar { filter: brightness(1.1); transform: scaleX(1.06); }
-.chart-day { font-size: 11px; color: var(--fg-subtle); }
-.chart-tooltip {
-  position: absolute; bottom: calc(100% + 6px); left: 50%;
-  transform: translateX(-50%) translateY(4px);
-  opacity: 0; pointer-events: none; z-index: 30;
-  padding: 7px 10px; border-radius: 10px; white-space: nowrap;
-  background: color-mix(in srgb, var(--fg-surface) 94%, transparent);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--fg-border-strong);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.18);
-  color: var(--fg-text); font-size: 11px; line-height: 1.45;
-  transition: opacity 150ms ease, transform 150ms cubic-bezier(.22,1,.36,1);
-}
-.chart-col:hover .chart-tooltip { opacity: 1; transform: translateX(-50%) translateY(0); }
-
-.model-row { display: grid; gap: 6px; }
-.model-row + .model-row { border-top: 1px solid var(--fg-border); padding-top: 10px; }
-.bar-track { height: 6px; border-radius: 999px; overflow: hidden; background: var(--fg-surface-2); }
-.bar-fill { height: 100%; border-radius: inherit; background: var(--fg-bar-1); transition: width 260ms ease; }
-
 .health-list { display: grid; gap: 7px; font-size: 12px; }
 .health-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .health-key { color: var(--fg-subtle); flex: none; }
@@ -254,12 +133,10 @@ body { padding: clamp(10px, 2vw, 20px); }
 #telemetry-error:empty { display: none; }
 
 @container (max-width: 680px) {
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .bento, .quota-grid, .provider-meta-grid, .form-row-2 { grid-template-columns: 1fr; }
+  .quota-grid, .provider-meta-grid, .form-row-2 { grid-template-columns: 1fr; }
 }
 @container (max-width: 520px) {
   .hide-narrow { display: none !important; }
-  .topbar-inner { padding: 10px 12px; }
   .section { padding: 12px; }
 }
 
@@ -290,12 +167,6 @@ body { padding: clamp(10px, 2vw, 20px); }
 .provider-name { font-size: 13.5px; font-weight: 650; color: var(--fg-text); }
 .provider-sub { font-size: 11.5px; color: var(--fg-muted); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 .provider-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; user-select: none; }
-.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
-.switch-track { width: 34px; height: 19px; border-radius: 999px; background: var(--fg-border-strong); padding: 2px; display: inline-flex; align-items: center; transition: background 180ms ease; }
-.switch-thumb { width: 15px; height: 15px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.22); transition: transform 180ms cubic-bezier(.22,1,.36,1); }
-.switch input:checked + .switch-track { background: var(--fg-accent); }
-.switch input:checked + .switch-track .switch-thumb { transform: translateX(15px); }
 .provider-meta-grid { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 9px 11px; border-radius: var(--fg-radius-sm); background: var(--fg-surface-2); border: 1px solid var(--fg-border); }
 .meta-cell { display: grid; gap: 2px; min-width: 0; }
 .meta-label { font-size: 10.5px; color: var(--fg-subtle); font-weight: 550; }
@@ -328,10 +199,7 @@ body { padding: clamp(10px, 2vw, 20px); }
 #confirm-modal-host .modal-card { width: min(100%, 420px); }
 #confirm-modal-host .modal-foot { justify-content: flex-end; }
 .confirm-message { margin: 0; overflow-wrap: anywhere; }
-.routing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.routing-card { min-width: 0; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--fg-border); border-radius: var(--fg-radius-sm); background: var(--fg-surface-soft); }
-.routing-card h3 { font-size: 13px; }
-@container (max-width: 640px) { .routing-grid { grid-template-columns: minmax(0, 1fr); } }
+
 
 .thread-project-group { display: grid; gap: 8px; padding: 11px 12px; border-radius: var(--fg-radius-sm); border: 1px solid var(--fg-border); background: var(--fg-surface-soft); }
 .thread-project-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -370,15 +238,6 @@ body { padding: clamp(10px, 2vw, 20px); }
 .ds-balance-total { font-size: 16px; font-weight: 700; color: var(--fg-text); }
 .ds-balance-sub { font-size: 11px; color: var(--fg-subtle); }
 
-.settings-list { display: grid; gap: 8px; }
-.setting-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px;
-  padding: 10px 12px; border-radius: var(--fg-radius-sm);
-  border: 1px solid var(--fg-border); background: var(--fg-surface-2);
-}
-.setting-info { display: grid; gap: 2px; min-width: 0; }
-.setting-title { font-size: 12.5px; font-weight: 600; color: var(--fg-text); }
-.setting-desc { font-size: 11.5px; color: var(--fg-muted); line-height: 1.45; }
 .check-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--fg-muted); cursor: pointer; user-select: none; }
 `;
 
@@ -386,7 +245,6 @@ type Tab = "models" | "quota" | "overview" | "providers" | "timeline" | "system"
 type TypeFilter = "all" | "task" | "ask" | "failed" | "files";
 type ProviderFilter = "all" | "official" | "deepseek" | "relay";
 type HistoryView = "flat" | "grouped";
-type ChartMetric = "calls" | "tokens";
 
 let activeTab: Tab = "overview";
 let chartMetric: ChartMetric = "calls";
@@ -467,12 +325,11 @@ let remoteModelQuery = "";
 const domSig = new Map<string, string>();
 const activeClocks = new Map<string, number>();
 let orbInstance: ParticleOrb | null = null;
-let activeOrbPhase: OrbState = "idle";
 
-const app = new App({ name: "Codex Monitor", version: "3.0.0" }, {});
+const app = new App({ name: "Codex Monitor", version }, {});
 const style = document.createElement("style");
 style.textContent = DASHBOARD_CSS;
-document.head.append(style);
+document.head.prepend(style);
 const root = document.getElementById("app") as HTMLDivElement;
 
 function setHtmlIfChanged(id: string, sig: string, html: string): void {
@@ -487,9 +344,9 @@ function mountOrb(): void {
   orbInstance?.destroy();
   orbInstance = null;
   const canvas = document.getElementById("codex-orb") as HTMLCanvasElement | null;
-  if (canvas) {
+  if (canvas && activeTab === "overview") {
     try {
-      orbInstance = new ParticleOrb(canvas, 76);
+      orbInstance = new ParticleOrb(canvas, 52);
     } catch {
       orbInstance = null;
     }
@@ -543,7 +400,7 @@ function renderShell(): void {
     ["overview", t("tabOverview"), ICONS.overview],
     ["models",tr("模型选择","Models"),ICONS.layers],
     ["quota",tr("额度中心","Quotas"),ICONS.gauge],
-    ["providers", tr("模型接入","Connections"), ICONS.layers, String(1 + enabledProviders)],
+    ["providers", tr("模型接入","Connections"), ICONS.terminal, String(1 + enabledProviders)],
     ["timeline", t("tabTimeline"), ICONS.history],
     ["system", t("tabSystem"), ICONS.sliders],
   ];
@@ -556,86 +413,85 @@ function renderShell(): void {
   ];
 
   root.innerHTML = `
-    <div class="dash-wrap">
+    <div class="monitor">
+      <aside class="monitor-nav">
+        <div class="monitor-brand"><span class="orbit-logo" aria-hidden="true"></span>${escapeHtml(t("monitorTitle"))}</div>
+        <nav class="nav-tabs" role="tablist" aria-label="${escapeHtml(t("monitorTitle"))}">
+          ${tabs.map(([id, label, icon, badge]) =>
+            `<button type="button" class="nav-tab" role="tab" data-tab="${id}" title="${escapeHtml(label)}"
+              aria-selected="${id === activeTab}">${icon}<span>${escapeHtml(label)}</span>${badge ? `<span class="tab-badge" id="tab-${id}-count">${escapeHtml(badge)}</span>` : ""}</button>`
+          ).join("")}
+        </nav>
+      </aside>
+      <div class="dash-wrap">
       <main class="dash">
-        <header class="fg-shell" style="overflow:hidden;">
-          <div class="topbar-inner">
-            <div class="controls brand">
-              ${CODEX_MARK_SVG}
-              <h1>${escapeHtml(t("monitorTitle"))}</h1>
-              <span id="top-status"></span>
-
-            </div>
-            <div class="controls">
-              ${renderLangButton()}
-              <button type="button" class="btn" id="auto" aria-pressed="${autoRefresh}">${escapeHtml(autoRefresh ? t("autoOn") : t("autoOff"))}</button>
-              <button type="button" class="btn" id="refresh">${ICONS.refresh}<span>${escapeHtml(t("refresh"))}</span></button>
-              <button type="button" class="btn btn-danger hide-narrow" id="clear">${ICONS.trash}<span>${escapeHtml(t("clearHistory"))}</span></button>
-            </div>
+        <header class="monitor-head">
+          <div class="controls">
+            <h1>${escapeHtml(tabs.find(([id]) => id === activeTab)?.[1])}</h1>
+            <span id="top-status"></span>
           </div>
-          <div class="topbar-tabs">
-            <div class="nav-tabs" role="tablist" aria-label="${escapeHtml(t("monitorTitle"))}">
-              ${tabs
-                .map(
-                  ([id, label, icon, badge]) => `<button type="button" class="nav-tab" role="tab" data-tab="${id}"
-                aria-selected="${id === activeTab}">${icon}<span>${escapeHtml(label)}</span>${badge ? `<span class="tab-badge" id="tab-${id}-count">${escapeHtml(badge)}</span>` : ""}</button>`,
-                )
-                .join("")}
-            </div>
+          <div class="controls">
+            ${renderLangButton()}
+            <button type="button" class="btn" id="auto" aria-pressed="${autoRefresh}">${escapeHtml(autoRefresh ? t("autoOn") : t("autoOff"))}</button>
+            <button type="button" class="btn" id="refresh">${ICONS.refresh}<span>${escapeHtml(t("refresh"))}</span></button>
           </div>
           <div class="top-loader" id="top-loader" aria-hidden="true"></div>
         </header>
-
         <div class="error" id="telemetry-error" role="status"></div>
 
         <div class="dashboard-tab" id="tab-overview" ${activeTab !== "overview" ? "hidden" : ""}>
-          <section class="fg-shell orb-hero" id="orb-hero">
-            <div class="orb-hero-top">
-              <div class="orb-canvas-wrap"><canvas id="codex-orb" aria-hidden="true"></canvas></div>
-              <div class="orb-head-info">
-                <div class="orb-title-row">
-                  <span class="orb-title-left">
-                    <span class="orb-title" id="orb-title">${escapeHtml(t("orbIdle"))}</span>
-                    <span class="phase-chip" id="orb-phase-chip"></span>
-                  </span>
-                  <span class="controls">
-                    <span class="orb-pct mono tabular" id="orb-pct"></span>
-                    <span id="orb-actions"></span>
-                  </span>
-                </div>
-                <div class="orb-sub" id="orb-sub">${escapeHtml(t("orbIdleSub"))}</div>
+          <section class="monitor-banner" id="orb-hero">
+            <div class="monitor-signal">
+              <canvas id="codex-orb" aria-hidden="true"></canvas>
+              <div class="signal-copy">
+                <div class="signal-caption"><b id="orb-title">${escapeHtml(t("orbIdle"))}</b><span id="orb-time"></span><span id="orb-actions"></span></div>
+                <div id="orb-sub">${escapeHtml(t("orbIdleSub"))}</div>
+                <div id="orb-ctx"></div>
               </div>
+              ${sessionWave}
             </div>
-            <div class="orb-ctx" id="orb-ctx"></div>
-            <div id="orb-progress"></div>
             <div id="orb-steps"></div>
-            <div class="orb-hero-foot mono tabular" id="orb-foot"></div>
           </section>
           <div id="live-overview"></div>
-          <div class="controls"><button class="btn" data-tab="models">${tr("选择模型","Choose model")}</button><button class="btn" data-tab="quota">${tr("查看所有额度","All quotas")}</button></div>
           <div id="overview-kpis">${renderSkeletonKpis()}</div>
-          <div class="bento">
-            <div class="bento-col">
+          <div class="analytics">
+            <section class="monitor-panel trend-panel">
+              <div class="monitor-heading">
+                <h2>${t("chartTitle")}</h2>
+                <div class="metric-switch" role="group" aria-label="${t("chartTitle")}">
+                  <button type="button" data-metric="calls" aria-pressed="${chartMetric === "calls"}">${t("chartCalls")}</button>
+                  <button type="button" data-metric="tokens" aria-pressed="${chartMetric === "tokens"}">${t("chartTokens")}</button>
+                </div>
+              </div>
               <div id="overview-chart"></div>
-            </div>
-            <div class="bento-col">
+            </section>
+            <section class="monitor-panel mix-panel">
+              <div class="monitor-heading">
+                <h2>${tr("模型调用分布","Model usage")}</h2>
+                <button class="monitor-link" data-tab="models">${tr("选择模型", "Models")} ↗</button>
+              </div>
               <div id="overview-models"></div>
-              <div id="overview-health"></div>
-            </div>
+            </section>
           </div>
+          <div id="overview-recent"></div>
+          <div id="overview-health"></div>
         </div>
 
         <div class="dashboard-tab" id="tab-models" ${activeTab!=="models"?"hidden":""}>
           <div id="overview-routing"></div>
-          <section class="fg-shell section">
-            <div class="controls"><select class="input" id="pick-slot" style="width:auto"><option value="task">${t("routingTask")}</option><option value="ask">${t("routingAsk")}</option></select>
-            <input type="search" class="input" id="model-search" placeholder="${tr("搜索模型、账户或来源","Search models or accounts")}"></div>
+          <section class="section catalog-section">
+            <div class="catalog-toolbar">
+              <span class="section-title">${ICONS.overview}<h2>${tr("可用模型", "Model catalog")}</h2></span>
+              <select class="input" id="pick-slot" aria-label="${tr("任务类型","Task type")}"><option value="task">${t("routingTask")}</option><option value="ask">${t("routingAsk")}</option></select>
+            <input type="search" class="input" id="model-search" aria-label="${tr("搜索模型","Search models")}" placeholder="${tr("搜索模型、账户或来源","Search models or accounts")}"></div>
             <p class="muted">${tr("选择后保存为该类任务的默认模型，运行中的任务保持不变。","Selection changes the default for future requests only.")}</p>
-            <div id="catalog-state" role="status"></div><div id="model-results"></div>
+            <div id="catalog-state" role="status"></div>
+            <div class="catalog-head"><span>${tr("模型","Model")}</span><span>${tr("来源","Source")}</span><span>${tr("权限","Access")}</span><span>${tr("可用额度","Available")}</span></div>
+            <div id="model-results"></div>
           </section>
         </div>
         <div class="dashboard-tab" id="tab-quota" ${activeTab!=="quota"?"hidden":""}>
-          <div class="section-head"><h2>${tr("额度中心","Quota center")}</h2><button class="btn" data-wallet="">${tr("全部刷新","Refresh all")}</button></div>
+          <div class="section-head"><h2>${tr("账户用量","Account usage")}</h2><button class="btn" data-wallet="">${tr("全部刷新","Refresh all")}</button></div>
           <div id="overview-quota"></div><div id="wallets"></div>
         </div>
         <div class="dashboard-tab" id="tab-providers" ${activeTab !== "providers" ? "hidden" : ""}>
@@ -661,19 +517,20 @@ function renderShell(): void {
                 <button type="button" class="seg-btn" data-hist-view="grouped" aria-pressed="${historyView === "grouped"}">${escapeHtml(t("viewGrouped"))}</button>
               </div>
               <span class="mono tabular muted" id="history-count"></span>
+              <button type="button" class="btn btn-danger" id="clear">${ICONS.trash}<span>${escapeHtml(t("clearHistory"))}</span></button>
               <button type="button" class="btn btn-subtle" id="export-json">${ICONS.download}<span>${escapeHtml(t("exportJson"))}</span></button>
             </div>
           </div>
           <div class="filters">
-            <input type="search" id="history-search" value="${escapeHtml(searchQuery)}" placeholder="${escapeHtml(t("searchPlaceholder"))}">
-            <select id="history-project"><option value="">${escapeHtml(t("allProjects"))}</option></select>
-            <select id="history-provider">
+            <input type="search" id="history-search" aria-label="${escapeHtml(t("searchPlaceholder"))}" value="${escapeHtml(searchQuery)}" placeholder="${escapeHtml(t("searchPlaceholder"))}">
+            <select id="history-project" aria-label="${escapeHtml(t("allProjects"))}"><option value="">${escapeHtml(t("allProjects"))}</option></select>
+            <select id="history-provider" aria-label="${escapeHtml(t("providerFilterAll"))}">
               <option value="all" ${providerFilter === "all" ? "selected" : ""}>${escapeHtml(t("providerFilterAll"))}</option>
               <option value="official" ${providerFilter === "official" ? "selected" : ""}>${escapeHtml(t("providerFilterOfficial"))}</option>
               <option value="deepseek" ${providerFilter === "deepseek" ? "selected" : ""}>${escapeHtml(t("providerFilterDeepseek"))}</option>
               <option value="relay" ${providerFilter === "relay" ? "selected" : ""}>${escapeHtml(t("providerFilterRelay"))}</option>
             </select>
-            <select id="history-model"><option value="">${escapeHtml(t("allModels"))}</option></select>
+            <select id="history-model" aria-label="${escapeHtml(t("allModels"))}"><option value="">${escapeHtml(t("allModels"))}</option></select>
             <div class="controls">
               ${filters
                 .map(
@@ -714,6 +571,7 @@ function renderShell(): void {
           </section>
         </div>
       </main>
+      </div>
     </div>`;
 
   mountOrb();
@@ -878,7 +736,7 @@ function renderHealthCard(compact: boolean): string {
   if (!compact && h) {
     rows.push(
       [t("healthBinary"), h.codex_exe || "—", true],
-      [t("healthPython"), `Python ${h.python_version || "—"} · v${h.server_version || "3.0.0"}`, true],
+      [t("healthPython"), `Python ${h.python_version || "—"} · ${h.server_version ? `v${h.server_version}` : "—"}`, true],
     );
     if (h.ui_bundles) {
       const bSummary = Object.entries(h.ui_bundles)
@@ -932,182 +790,78 @@ function renderLive(calls: TelemetryRecord[]): string {
   </section>`;
 }
 
-function renderChart(days: TelemetryDay[]): string {
-  if (!days.length) {
-    return `<section class="fg-shell section">
-      <span class="section-title">${ICONS.chart}<h2>${escapeHtml(t("chartTitle"))}</h2></span>
-      <p class="notice">${escapeHtml(t("chartEmpty"))}</p>
-    </section>`;
+function updateOrbHero(snap: TelemetrySnapshot): void {
+  const primary = snap.active_calls[0];
+  const row = primary || snap.history[0];
+  const phase = resolveOrbPhase(Boolean(primary), row);
+  const hero = document.getElementById("orb-hero")!;
+  hero.dataset.live = String(Boolean(primary));
+  hero.style.setProperty("--phase", phaseColor(phase));
+  orbInstance?.setState(phase);
+  const combined = [...snap.active_calls, ...snap.history];
+  const sessionMap = buildThreadToSessionMap(combined);
+  const session = row && resolveLogicalSessionId(row, sessionMap);
+  const turns = session ? combined.filter(r => resolveLogicalSessionId(r, sessionMap) === session).length : 0;
+  const sig = JSON.stringify([phase, turns, row?.call_id, row?.steps, row?.model, row?.progress_note, row?.prompt_preview,
+    row?.provider, row?.reasoning_effort, row?.session_key, row?.project, row?.tool_calls_count, row?.job_id, row?.cancelling, row?.duration_ms]);
+  if (domSig.get("orb-hero-content") === sig) return;
+  domSig.set("orb-hero-content", sig);
+  document.getElementById("orb-title")!.textContent = phaseBadgeLabel(phase);
+  document.getElementById("orb-time")!.innerHTML = primary
+    ? `<span data-clock="${escapeHtml(primary.call_id)}">${formatDuration(primary.elapsed_ms)}</span>`
+    : row ? formatDuration(row.duration_ms) : "";
+  document.getElementById("orb-actions")!.innerHTML = primary?.job_id && !primary.cancelling
+    ? `<button type="button" class="btn btn-danger" data-cancel="${escapeHtml(primary.job_id)}">${t("cancel")}</button>`
+    : "";
+  const sub = document.getElementById("orb-sub")!;
+  sub.textContent = row?.prompt_preview || row?.progress_note || shortCwd(row?.cwd) || t("orbIdleSub");
+  sub.title = sub.textContent;
+  const context = row ? [
+    resolveRecordProject(row), row.session_key, row.provider, row.model,
+    row.reasoning_effort === "unknown" ? "" : row.reasoning_effort,
+    turns > 1 ? t("sbTurnsCount", { n: turns }) : "",
+    row.tool_calls_count ? t("toolCallsCount", { n: row.tool_calls_count }) : "",
+  ] : [];
+  const contextEl = document.getElementById("orb-ctx")!;
+  contextEl.innerHTML = context.filter(Boolean).map(part => `<span>${escapeHtml(part)}</span>`).join("");
+  contextEl.title = context.filter(Boolean).join(" · ");
+  const shown = primary?.steps?.slice(-5) || [];
+  const steps = document.getElementById("orb-steps")!;
+  if (!shown.length) {
+    steps.replaceChildren();
+    return;
   }
-  const vals = days.map((d) => (chartMetric === "calls" ? d.calls : d.tokens));
-  const maxVal = Math.max(1, ...vals);
-  const lastIdx = days.length - 1;
-  return `<section class="fg-shell section">
-    <div class="section-head">
-      <span class="section-title">${ICONS.chart}<h2>${escapeHtml(t("chartTitle"))}</h2></span>
-      <div class="segmented" role="group">
-        <button type="button" class="seg-btn" data-metric="calls" aria-pressed="${chartMetric === "calls"}">${escapeHtml(t("chartCalls"))}</button>
-        <button type="button" class="seg-btn" data-metric="tokens" aria-pressed="${chartMetric === "tokens"}">${escapeHtml(t("chartTokens"))}</button>
-      </div>
-    </div>
-    <div class="chart-stage">
-      <div class="chart-gridlines" aria-hidden="true"><i></i><i></i><i></i></div>
-      <div class="chart-bars">
-        ${days
-          .map((day, i) => {
-            const val = chartMetric === "calls" ? day.calls : day.tokens;
-            const pct = val > 0 ? Math.max(8, Math.round((val / maxVal) * 100)) : 3;
-            const labelVal = chartMetric === "calls" ? String(day.calls) : formatTokens(day.tokens);
-            return `<div class="chart-col ${i === lastIdx ? "is-today" : ""}">
-              <div class="chart-tooltip mono tabular">
-                <div style="font-weight:650;margin-bottom:2px;">${escapeHtml(day.date)}</div>
-                <div>${escapeHtml(t("chartCalls"))}: <b>${day.calls}</b> · ${escapeHtml(t("filterFailed"))}: <b>${day.failed}</b></div>
-                <div>Tokens: <b>${day.tokens.toLocaleString()}</b></div>
-              </div>
-              <span class="chart-val mono tabular">${escapeHtml(labelVal)}</span>
-              <div class="chart-bar-wrap"><div class="chart-bar" style="height:${pct}%"></div></div>
-              <span class="chart-day mono">${escapeHtml(day.label || day.date.slice(-5))}</span>
-            </div>`;
-          })
-          .join("")}
-      </div>
-    </div>
-  </section>`;
+  const expanded = steps.querySelector("details")?.open;
+  steps.innerHTML = `<details ${expanded ? "open" : ""}>
+    <summary>${escapeHtml(shown[shown.length - 1].label)}</summary>
+    <div class="orb-step-list">${shown.map((step, i) => {
+      const active = i === shown.length - 1;
+      return `<div class="orb-step-item ${active ? "is-active" : ""}">
+        <span class="orb-step-icon" style="color:${active ? "var(--signal-ink)" : "var(--fg-ok)"}">${active ? stepKindIcon(step.kind) : ICONS.check}</span>
+        <span class="orb-step-label" title="${escapeHtml(step.label)}">${escapeHtml(step.label)}</span>
+        <span class="orb-step-ts">${escapeHtml(formatClockTime(step.ts))}</span>
+      </div>`;
+    }).join("")}</div></details>`;
 }
 
-function updateOrbHero(snap: TelemetrySnapshot): void {
-  const { active_calls, stats } = snap;
-  const primary = active_calls[0];
-  const lastHistory = snap.history[0];
-  const phase = resolveOrbPhase(Boolean(primary),primary || lastHistory);
-  const tone = phaseColor(phase);
-  activeOrbPhase = phase;
-  orbInstance?.setState(phase);
-
-  const heroEl = document.getElementById("orb-hero");
-  heroEl?.classList.toggle("fg-live-glow", Boolean(primary));
-
-  const heroSig = JSON.stringify([
-    phase,
-    primary?.call_id || lastHistory?.call_id || "none",
-    primary?.steps?.length || 0,
-    primary?.steps?.[primary.steps.length - 1]?.label || "",
-    stats.total_calls,
-    stats.today_calls,
-    stats.avg_duration_ms,
-  ]);
-  if (domSig.get("orb-hero-content") === heroSig) return;
-  domSig.set("orb-hero-content", heroSig);
-
-  const titleEl = document.getElementById("orb-title");
-  const chipEl = document.getElementById("orb-phase-chip");
-  const pctEl = document.getElementById("orb-pct");
-  const actionsEl = document.getElementById("orb-actions");
-  const subEl = document.getElementById("orb-sub");
-  const ctxEl = document.getElementById("orb-ctx");
-  const progEl = document.getElementById("orb-progress");
-  const stepsEl = document.getElementById("orb-steps");
-  const footEl = document.getElementById("orb-foot");
-
-  if (chipEl) {
-    if (primary) {
-      chipEl.hidden = false;
-      chipEl.textContent = phaseBadgeLabel(phase);
-      chipEl.style.color = tone;
-      chipEl.style.background = `color-mix(in srgb, ${tone} 12%, transparent)`;
-    } else {
-      chipEl.hidden = true;
-    }
-  }
-  if (actionsEl) {
-    actionsEl.innerHTML =
-      primary && primary.job_id
-        ? `<button type="button" class="btn btn-sm btn-danger" data-cancel="${escapeHtml(primary.job_id)}">${escapeHtml(t("cancel"))}</button>`
-        : "";
-  }
-
-  const displayRec = primary || lastHistory || null;
-  if (ctxEl) {
-    if (displayRec) {
-      const combined = [...(snapshot?.active_calls || []), ...(snapshot?.history || [])];
-      const tMap = buildThreadToSessionMap(combined);
-      const targetSid = resolveLogicalSessionId(displayRec, tMap);
-      const sameSessionCount = combined.filter((r) => resolveLogicalSessionId(r, tMap) === targetSid).length;
-      const projRaw = resolveRecordProject(displayRec);
-      const effortPart =
-        displayRec.reasoning_effort && displayRec.reasoning_effort !== "unknown" ? ` · ${displayRec.reasoning_effort}` : "";
-      const modelPill = displayRec.model
-        ? `<span class="pill pill-mono">${escapeHtml(displayRec.model + effortPart)}</span>`
-        : "";
-      const projPill = projRaw ? `<span class="pill pill-proj">${escapeHtml(projRaw)}</span>` : "";
-      const sessPill = displayRec.session_key
-        ? `<span class="pill pill-sess mono">#${escapeHtml(displayRec.session_key)}</span>`
-        : "";
-      const turnsPill =
-        sameSessionCount > 1
-          ? `<span class="pill pill-mono">${escapeHtml(t("sbTurnsCount", { n: sameSessionCount }))}</span>`
-          : "";
-      const toolCountPill = displayRec.tool_calls_count
-        ? `<span class="pill mono">${escapeHtml(t("toolCallsCount", { n: displayRec.tool_calls_count }))}</span>`
-        : "";
-      ctxEl.innerHTML = `${renderProviderBadge(displayRec.provider, displayRec.provider_kind)}${modelPill}${projPill}${sessPill}${turnsPill}${toolCountPill}`;
-    } else {
-      ctxEl.innerHTML = "";
-    }
-  }
-
-  const successRate = stats.total_calls ? Math.round((100 * stats.success_count) / stats.total_calls) : 100;
-  if (primary) {
-    const stepCount = primary.steps?.length || 0;
-    const elapsed = formatDuration(primary.elapsed_ms);
-    if (titleEl) {
-      titleEl.innerHTML = `<span data-orb-clock="${escapeHtml(primary.call_id)}">${escapeHtml(phaseTitle(phase, elapsed))}</span>`;
-    }
-    if(pctEl)pctEl.textContent=primary.model;
-    if (subEl) {
-      const subText = primary.prompt_preview || primary.progress_note || shortCwd(primary.cwd);
-      subEl.textContent = subText;
-      subEl.title = subText;
-    }
-
-    if(progEl)progEl.innerHTML=`<div class="shimmer-bar" style="height:3px;border-radius:3px;background:${tone}"></div>`;
-
-    if (stepsEl) {
-      const shown = (primary.steps || []).slice(-5);
-      stepsEl.innerHTML = shown.length
-        ? `<div class="orb-step-list">${shown
-            .map((step, i) => {
-              const active = i === shown.length - 1;
-              return `<div class="orb-step-item ${active ? "is-active" : ""}">
-                <span class="orb-step-icon ${active ? "is-pulse" : ""}" style="color:${active ? tone : "var(--fg-ok)"};">${active ? stepKindIcon(step.kind) : ICONS.check}</span>
-                <span class="orb-step-label" title="${escapeHtml(step.label)}">${escapeHtml(step.label)}</span>
-                <span class="mono subtle orb-step-ts">${escapeHtml(formatClockTime(step.ts))}</span>
-              </div>`;
-            })
-            .join("")}</div>`
-        : "";
-    }
-  } else {
-    if (titleEl) titleEl.textContent = phaseTitle(phase, "");
-    if (pctEl) pctEl.textContent = stats.total_calls ? `${successRate}%` : "";
-    if (subEl) {
-      const subText = lastHistory?.prompt_preview || t("orbIdleSub");
-      subEl.textContent = subText;
-      subEl.title = subText;
-    }
-    if (progEl) {
-      const tickCount = 14;
-      progEl.innerHTML = `<div class="dot-progress">
-        <div class="dot-pill" style="width:${stats.total_calls ? Math.max(14, Math.round(successRate * 0.36)) : 14}%;background:${tone};"></div>
-        <div class="dot-ticks">${Array.from({ length: tickCount }, () => '<span class="dot-tick"></span>').join("")}</div>
+function renderRecent(rows: TelemetryRecord[]): string {
+  if (!rows.length) return "";
+  return `<section class="monitor-panel recent-panel">
+    <div class="monitor-heading"><h2>${tr("最近调用", "Recent calls")}</h2>
+      <button type="button" class="monitor-link" data-tab="timeline">${tr("查看历史", "View history")} →</button>
+    </div>
+    ${rows.map(row => {
+      const phase = resolveOrbPhase(false, row);
+      const title = row.prompt_preview || row.session_key || row.tool;
+      return `<div class="recent-row">
+        <span class="recent-state" data-state="${phase}"><span></span>${escapeHtml(phaseBadgeLabel(phase))}</span>
+        <span class="recent-name" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
+        <span class="recent-model" title="${escapeHtml(row.model)}">${escapeHtml(row.model)}</span>
+        <span>${formatDuration(row.duration_ms)}</span>
+        <time>${escapeHtml(formatClockTime(row.timestamp))}</time>
       </div>`;
-    }
-    if (stepsEl) stepsEl.innerHTML = "";
-  }
-
-  if (footEl) {
-    footEl.innerHTML = `<span>${escapeHtml(t("orbCallsFooter", { total: stats.total_calls, today: stats.today_calls }))}</span><span>${escapeHtml(t("orbDurationFooter", { avg: formatDuration(stats.avg_duration_ms) }))}</span>`;
-  }
+    }).join("")}
+  </section>`;
 }
 
 function resolveSourceKind(provider?: string, providerKind?: string): "official" | "deepseek" | "relay" {
@@ -1121,13 +875,6 @@ function renderProviderBadge(provider?: string, providerKind?: string): string {
   if (kind === "deepseek") return `<span class="pill pill-deepseek">${escapeHtml(t("providerBadgeDeepseek"))}</span>`;
   if (kind === "relay") return `<span class="pill pill-relay">${escapeHtml(provider && provider !== "relay" ? provider : t("providerBadgeRelay"))}</span>`;
   return `<span class="pill pill-official">${escapeHtml(t("providerBadgeOfficial"))}</span>`;
-}
-
-function providerBarColor(provider?: string, providerKind?: string): string {
-  const kind = resolveSourceKind(provider, providerKind);
-  if (kind === "deepseek") return "var(--fg-deepseek)";
-  if (kind === "relay") return "var(--fg-relay)";
-  return "var(--fg-bar-1)";
 }
 
 function renderProviders(): void {
@@ -1216,8 +963,7 @@ function renderProviders(): void {
             <button type="button" class="btn btn-sm" data-provider-edit="${escapeHtml(p.id)}">${escapeHtml(t("providerEdit"))}</button>
             <button type="button" class="btn btn-sm btn-danger" data-provider-delete="${escapeHtml(p.id)}">${escapeHtml(t("providerDelete"))}</button>
             <label class="switch" title="${escapeHtml(p.enabled ? t("providerEnabled") : t("providerDisabled"))}">
-              <input type="checkbox" ${p.enabled ? "checked" : ""} data-provider-toggle="${escapeHtml(p.id)}">
-              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <input class="ui-switch" type="checkbox" role="switch" aria-label="${escapeHtml(p.name || p.id)}" ${p.enabled ? "checked" : ""} data-provider-toggle="${escapeHtml(p.id)}">
             </label>
           </div>
         </div>
@@ -1258,13 +1004,21 @@ function renderProviders(): void {
   );
 }
 
+function updateTrend(): void {
+  const days = snapshot?.stats.daily_7d || [];
+  const sig = JSON.stringify([chartMetric, days]);
+  if (domSig.get("overview-chart") !== sig) {
+    setHtmlIfChanged("overview-chart", sig, trendPlot(days, chartMetric, getLang() === "zh"));
+  }
+}
+
 function renderOverview(): void {
-  if(activeTab==="quota")renderStudio()
+  if (activeTab === "quota") renderStudio();
   if (!snapshot) return;
   if (!quotaData && snapshot.quota && settingEnabled("show_codex_quota", true) && !settingEnabled("fresh_quota_on_open", true)) {
     quotaData = {...snapshot.quota,id:"codex",name:"Codex",kind:"subscription"};
   }
-  const { active_calls, stats, defaults } = snapshot;
+  const { active_calls, stats } = snapshot;
 
   setHtmlIfChanged(
     "top-status",
@@ -1280,101 +1034,53 @@ function renderOverview(): void {
     activeClocks.set(call.call_id, now - (call.elapsed_ms || 0));
   }
 
+  if (activeTab === "quota") {
+    setHtmlIfChanged(
+      "overview-quota",
+      JSON.stringify([quotaData, settingEnabled("show_codex_quota", true), settingEnabled("show_deepseek_balance", true), t("quotaTitle")]),
+      renderQuotaCard(),
+    );
+  }
+  if (activeTab !== "overview") return;
   updateOrbHero(snapshot);
-
-  const extraCalls = active_calls.length > 1 ? active_calls.slice(1) : [];
+  const extraCalls = active_calls.slice(1);
   setHtmlIfChanged(
     "live-overview",
-    JSON.stringify(extraCalls.map((c) => [c.call_id, c.steps?.length || 0])),
+    JSON.stringify(extraCalls.map(c => [c.call_id, c.seq, c.steps, c.progress_note, c.model, c.job_id])),
     renderLive(extraCalls),
   );
 
-  setHtmlIfChanged(
-    "overview-quota",
-    JSON.stringify([quotaData, settingEnabled("show_codex_quota", true), settingEnabled("show_deepseek_balance", true), t("quotaTitle")]),
-    renderQuotaCard(),
-  );
+  const rate = stats.total_calls ? Math.round(100 * stats.success_count / stats.total_calls) + "%" : "—";
+  const tiles = [
+    [tr("累计调用", "Total calls"), stats.total_calls.toLocaleString(), tr(`今日 ${stats.today_calls} 次`, `${stats.today_calls} today`), ICONS.bolt],
+    [t("kpiTokens"), formatTokens(stats.total_tokens), t("kpiCacheHit", { rate: stats.cache_hit_rate.toFixed(0) }), ICONS.chip],
+    [tr("成功率", "Success rate"), rate, tr(`${stats.success_count} 成功 · ${stats.failed_count} 失败`, `${stats.success_count} succeeded · ${stats.failed_count} failed`), ICONS.shield],
+    [t("kpiLatency"), stats.total_calls ? formatDuration(stats.avg_duration_ms) : "—", stats.total_calls ? t("kpiP95", { p95: formatDuration(stats.p95_duration_ms) }) : t("kpiNoCalls"), ICONS.clock],
+  ];
+  setHtmlIfChanged("overview-kpis", JSON.stringify([tiles, stats.input_tokens, stats.cached_input_tokens, stats.output_tokens]),
+    `<div class="kpi-grid">${tiles.map(([label, value, note, icon], i) =>
+      `<article class="monitor-panel kpi-card">
+        <div class="kpi-head"><h2>${escapeHtml(label)}</h2><span class="kpi-icon">${icon}</span></div>
+        <div class="kpi-value">${escapeHtml(value)}</div>
+        <div class="kpi-foot">${escapeHtml(note)}${i === 1 && stats.total_tokens ? renderTokenVial(stats) : ""}</div>
+      </article>`).join("")}</div>`);
 
-  const successRate = stats.total_calls ? Math.round((100 * stats.success_count) / stats.total_calls) : 0;
-  const models = [...stats.by_model].sort((a, b) => b.calls - a.calls);
-  const top = models[0];
-  const topModel = top?.model || defaults.default_model || "—";
-
-  setHtmlIfChanged(
-    "overview-kpis",
-    JSON.stringify([
-      stats.today_calls,
-      stats.total_calls,
-      stats.failed_count,
-      stats.total_tokens,
-      stats.cache_hit_rate,
-      stats.avg_duration_ms,
-      stats.p95_duration_ms,
-      topModel,
-      top?.calls || 0,
-    ]),
-    `<div class="kpi-grid">
-      <article class="fg-shell fg-lift kpi-card">
-        <div class="kpi-head"><h2>${escapeHtml(t("kpiCalls"))}</h2><span class="kpi-icon">${ICONS.bolt}</span></div>
-        <div class="kpi-value tabular">${stats.today_calls} <span class="subtle" style="font-size:14px;font-weight:500;">/ ${stats.total_calls}</span></div>
-        <div class="kpi-foot">${escapeHtml(stats.total_calls ? t("kpiSuccess", { rate: successRate, failed: stats.failed_count }) : t("kpiNoCalls"))}</div>
-      </article>
-      <article class="fg-shell fg-lift kpi-card">
-        <div class="kpi-head"><h2>${escapeHtml(t("kpiTokens"))}</h2><span class="kpi-icon">${ICONS.chip}</span></div>
-        <div class="kpi-value tabular">${formatTokens(stats.total_tokens)}</div>
-        ${renderTokenVial(stats)}
-        <div class="kpi-foot">${escapeHtml(t("kpiCacheHit", { rate: stats.cache_hit_rate.toFixed(0) }))}</div>
-      </article>
-      <article class="fg-shell fg-lift kpi-card">
-        <div class="kpi-head"><h2>${escapeHtml(t("kpiLatency"))}</h2><span class="kpi-icon">${ICONS.clock}</span></div>
-        <div class="kpi-value tabular">${formatDuration(stats.avg_duration_ms)}</div>
-        <div class="kpi-foot">${escapeHtml(t("kpiP95", { p95: formatDuration(stats.p95_duration_ms) }))}</div>
-      </article>
-      <article class="fg-shell fg-lift kpi-card">
-        <div class="kpi-head"><h2>${escapeHtml(t("kpiTopModel"))}</h2><span class="kpi-icon">${ICONS.spark}</span></div>
-        <div class="kpi-value kpi-model mono">${escapeHtml(topModel)}</div>
-        <div class="kpi-foot">${escapeHtml(top ? t("kpiTopCalls", { n: top.calls }) : "—")}</div>
-      </article>
-    </div>`,
-  );
-
-  setHtmlIfChanged(
-    "overview-chart",
-    JSON.stringify([chartMetric, stats.daily_7d]),
-    renderChart(stats.daily_7d || []),
-  );
-
-  const maxCalls = Math.max(1, ...models.map((m) => m.calls));
-  setHtmlIfChanged(
-    "overview-models",
-    JSON.stringify(models),
-    `<section class="fg-shell section">
-      <div class="section-head">
-        <span class="section-title">${ICONS.layers}<h2>${escapeHtml(t("modelsShareTitle"))}</h2></span>
-        <span class="mono subtle" style="font-size:11.5px;">${escapeHtml(t("modelsCount", { n: models.length }))}</span>
-      </div>
-      ${
-        models.length
-          ? models
-              .map(
-                (m) => `
-        <div class="model-row">
-          <div class="call-head">
-            <div class="controls">${renderModelBadge(m.model)}${renderProviderBadge(m.provider, m.provider_kind)}</div>
-            <span class="mono tabular muted" style="font-size:11.5px;">${m.calls} · ${formatTokens(m.total_tokens)}</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill" style="width:${(100 * m.calls) / maxCalls}%;background:${providerBarColor(m.provider, m.provider_kind)};"></div></div>
-          <div class="controls">${Object.entries(m.efforts)
-            .map(([eff, cnt]) => renderEffortPips(eff, cnt))
-            .join("")}</div>
-        </div>`,
-              )
-              .join("")
-          : `<p class="notice">${escapeHtml(t("noModelUsage"))}</p>`
-      }
-    </section>`,
-  );
-
+  updateTrend();
+  const modelsSig = JSON.stringify(stats.by_model);
+  if (domSig.get("overview-models") !== modelsSig) {
+    const models = [...stats.by_model].sort((a, b) => b.calls - a.calls);
+    const open = document.querySelector<HTMLDetailsElement>("#overview-models details")?.open;
+    const details = models.length ? `<details class="model-details" ${open ? "open" : ""}>
+      <summary>${t("modelsShareTitle")} · ${t("modelsCount", { n: models.length })}</summary>
+      ${models.map(m => `<div class="mix-detail">
+        <div class="controls"><b>${escapeHtml(m.model)}</b>${renderProviderBadge(m.provider, m.provider_kind)}</div>
+        <div>${escapeHtml(t("kpiTopCalls", { n: m.calls }))} · ${formatTokens(m.total_tokens)} tokens</div>
+        <div class="controls">${Object.entries(m.efforts).map(([eff, cnt]) => renderEffortPips(eff, cnt)).join("")}</div>
+      </div>`).join("")}</details>` : "";
+    setHtmlIfChanged("overview-models", modelsSig, modelMix(models, getLang() === "zh") + details);
+  }
+  const recent = renderRecent(snapshot.history.slice(0, 3));
+  setHtmlIfChanged("overview-recent", recent, recent);
   setHtmlIfChanged("overview-health", JSON.stringify(healthData), renderHealthCard(true));
 }
 
@@ -1431,7 +1137,7 @@ function renderHistoryBody(rec: TelemetryRecord): string {
 }
 
 function renderTimeline(): void {
-  if (!snapshot) return;
+  if (activeTab !== "timeline" || !snapshot) return;
   const projSelect = document.getElementById("history-project") as HTMLSelectElement | null;
   if (projSelect) {
     const projects = new Set<string>();
@@ -1668,16 +1374,16 @@ function renderRoutingCard(slot: RoutingSlot): string {
     `default_${slot}_reasoning_effort`,
     modelsData?.[`ui_default_${slot}_reasoning_effort`] ?? "",
   );
-  const external = routeEfforts(slot, selected).length === 0;
+  const efforts = routeEfforts(slot, selected);
+  const external = efforts.length === 0;
   const option = (model: ListedModel) => {
     const selectedModel = model.id === selected;
     const restricted = slot === "task" && taskModelReadOnly(model);
-    const label = [model.provider_name, model.id].filter(Boolean).join(" · ");
+    const label = [model.provider_name && !model.id.startsWith(model.provider_name + "/") ? model.provider_name : "", model.id].filter(Boolean).join(" · ");
     return `<option value="${escapeHtml(model.id)}" ${selectedModel ? "selected" : ""} ${restricted && !selectedModel ? "disabled" : ""}>${escapeHtml(label + (restricted ? t("routingReadOnly") : ""))}</option>`;
   };
   const stale = selected && modelsData?.[`${slot}_model_stale`] && selected === modelsData[`ui_default_${slot}_model`];
   const unavailable = selected && (stale || !models.some((model) => model.id === selected));
-  const efforts = routeEfforts(slot, selected);
   const choices = models.length > 100 ? models.filter((m, i) => i < 100 || m.id === selected) : models;
   const officialOptions = choices
     .filter((model) => model.provider_kind === "official")
@@ -1688,13 +1394,15 @@ function renderRoutingCard(slot: RoutingSlot): string {
     .map(option)
     .join("");
   return `<article class="routing-card">
-    <div class="controls">
+    <div class="route-label">
+      ${slot === "ask" ? ICONS.message : ICONS.terminal}
       <h3>${escapeHtml(t(slot === "ask" ? "routingAsk" : "routingTask"))}</h3>
       <span class="mono subtle">${slot === "ask" ? "codex_ask" : "codex_run_task"}</span>
     </div>
     <div class="field">
       <label for="route-${slot}-model">${escapeHtml(t("routingModel"))}</label>
       <select class="input" id="route-${slot}-model" data-route-slot="${slot}" data-route-field="model">
+        <button type="button"><selectedcontent></selectedcontent></button>
         <option value="">${escapeHtml(t("routingFollowCodex"))}</option>
         ${unavailable ? `<option value="${escapeHtml(selected)}" selected>${escapeHtml(t("routingModelMissing", { model: selected }))}</option>` : ""}
         ${officialOptions ? `<optgroup label="${escapeHtml(t("routingOfficial"))}">${officialOptions}</optgroup>` : ""}
@@ -1703,8 +1411,8 @@ function renderRoutingCard(slot: RoutingSlot): string {
     </div>
     <div class="field">
       <label for="route-${slot}-effort">${escapeHtml(t("routingEffort"))}</label>
-      <select class="input" id="route-${slot}-effort" data-route-slot="${slot}" data-route-field="reasoning_effort" ${external ? "disabled" : ""}>
-        <option value="">${escapeHtml(t(external ? "routingEffortAutomatic" : "routingEffortDefault"))}</option>
+      <select class="input" id="route-${slot}-effort" data-route-slot="${slot}" data-route-field="reasoning_effort" ${external ? `disabled title="${escapeHtml(t("routingEffortAutomatic"))}"` : ""}>
+        <option value="">${external ? tr("自动", "Auto") : escapeHtml(t("routingEffortDefault"))}</option>
         ${external ? "" : efforts.map((value) => `<option value="${escapeHtml(value)}" ${value === effort ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}
         ${!external && effort && !efforts.includes(effort) ? `<option value="${escapeHtml(effort)}" selected>${escapeHtml(effort)}</option>` : ""}
       </select>
@@ -1731,14 +1439,13 @@ function renderRouting(): void {
 function renderSettingsPanel(): void {
   const defs = settingsData?.definitions.filter((d) => d.type === "bool") ?? [];
   const vals = settingsData?.values || {};
-  const isZh = t("tabSystem") === "系统与线程";
+  const isZh = getLang() === "zh";
   setHtmlIfChanged(
     "system-settings",
-    JSON.stringify([defs, vals, isZh]),
+    JSON.stringify([defs, isZh]),
     defs.length
       ? defs
           .map((d) => {
-            const checked = typeof vals[d.key] === "boolean" ? vals[d.key] : d.default;
             const title = isZh ? d.label_zh : d.label_en;
             const desc = isZh ? d.desc_zh : d.desc_en;
             return `<div class="setting-row">
@@ -1747,14 +1454,21 @@ function renderSettingsPanel(): void {
                 <span class="setting-desc">${escapeHtml(desc)}</span>
               </div>
               <label class="switch">
-                <input type="checkbox" ${checked ? "checked" : ""} data-setting-toggle="${escapeHtml(d.key)}">
-                <span class="switch-track"><span class="switch-thumb"></span></span>
+                <input class="ui-switch" type="checkbox" role="switch" aria-label="${escapeHtml(title)}"
+                  id="setting-${escapeHtml(d.key)}" data-setting-toggle="${escapeHtml(d.key)}">
               </label>
             </div>`;
           })
           .join("")
       : `<p class="notice">${escapeHtml(t("healthChecking"))}</p>`,
   );
+  // Keep the switch nodes in place during saves so their transitions can finish.
+  for (const def of defs) {
+    const input = document.getElementById("setting-" + def.key) as HTMLInputElement | null;
+    if (!input || input.disabled) continue;
+    const value = vals[def.key];
+    input.checked = typeof value === "boolean" ? value : !!def.default;
+  }
 }
 
 function renderSystem(): void {
@@ -1968,6 +1682,18 @@ function assertToolSuccess(res: unknown): void {
   const content = (res as { content?: { text?: string }[] }).content ?? [];
   const message = content.map((item) => item.text).filter(Boolean).join(" ").trim();
   throw new Error(message || t("toolActionFailed"));
+}
+
+// Saving can replace the route controls. Restore focus only if the user hasn't moved on.
+function disableWhileSaving(control: HTMLInputElement | HTMLSelectElement): () => void {
+  const focused = document.activeElement === control;
+  control.disabled = true;
+  return () => {
+    control.disabled = false;
+    if (focused && document.activeElement === document.body) {
+      document.getElementById(control.id)?.focus({ preventScroll: true });
+    }
+  };
 }
 
 function updateSettingsValues(patch: Record<string, boolean | string>, toastMsg = t("settingsSavedToast")): Promise<boolean> {
@@ -2560,13 +2286,13 @@ function bindInputEvents(): void {
     if (!toggle) return;
     const key = toggle.dataset.settingToggle!;
     const val = toggle.checked;
-    toggle.disabled = true;
+    const restore = disableWhileSaving(toggle);
     if (await updateSettingsValues({ [key]: val })) {
       if (key==="show_deepseek_balance"||key==="show_codex_quota") void fetchQuota();
     } else {
       toggle.checked = !val;
     }
-    toggle.disabled = false;
+    restore();
   });
   document.getElementById("overview-routing")?.addEventListener("change", async (e) => {
     const select = (e.target as HTMLElement).closest<HTMLSelectElement>("select[data-route-slot]");
@@ -2575,9 +2301,13 @@ function bindInputEvents(): void {
     const field = select.dataset.routeField as "model" | "reasoning_effort";
     const key = `default_${slot}_${field}`;
     const previous = settingString(key, modelsData?.[`ui_default_${slot}_${field}`] ?? "");
-    select.disabled = true;
-    if (!await updateSettingsValues({ [key]: select.value,...(field==="model"?{[`default_${slot}_reasoning_effort`]:""}:{}) })) select.value = previous;
-    select.disabled = false;
+    const restore = disableWhileSaving(select);
+    const saved = await updateSettingsValues({
+      [key]: select.value,
+      ...(field === "model" ? { [`default_${slot}_reasoning_effort`]: "" } : {}),
+    });
+    if (!saved) select.value = previous;
+    restore();
   });
 }
 
@@ -2732,7 +2462,10 @@ root.addEventListener("click", async (event) => {
   }
   if (button.dataset.metric) {
     chartMetric = button.dataset.metric as ChartMetric;
-    renderOverview();
+    root.querySelectorAll<HTMLButtonElement>("[data-metric]").forEach(b => {
+      b.setAttribute("aria-pressed", String(b.dataset.metric === chartMetric));
+    });
+    updateTrend();
     return;
   }
   if (button.dataset.histView) {
@@ -2760,7 +2493,7 @@ root.addEventListener("click", async (event) => {
   if (button.id === "refresh") {
     const targets =
       activeTab === "overview"
-        ? ["orb-hero", "overview-routing", "overview-quota", "overview-kpis", "overview-chart"]
+        ? ["orb-hero", "overview-kpis", "overview-chart", "overview-models"]
         : activeTab === "providers"
           ? ["tab-providers"]
           : activeTab === "timeline"
@@ -2978,12 +2711,6 @@ window.setInterval(() => {
   document.querySelectorAll<HTMLElement>("[data-clock]").forEach((clock) => {
     const start = activeClocks.get(clock.dataset.clock!);
     if (start !== undefined) clock.textContent = formatDuration(now - start);
-  });
-  document.querySelectorAll<HTMLElement>("[data-orb-clock]").forEach((el) => {
-    const start = activeClocks.get(el.dataset.orbClock!);
-    if (start !== undefined) {
-      el.textContent = phaseTitle(activeOrbPhase, formatDuration(now - start));
-    }
   });
 }, 250);
 

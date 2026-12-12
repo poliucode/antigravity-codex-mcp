@@ -1,0 +1,8 @@
+include README.en.md CHANGELOG.md
+include tests/smoke_test.py
+include ui/build.mjs ui/package*.json
+recursive-include ui/src *.ts *.css
+recursive-include ui/tests *.mjs
+include ui/studio/*.ts ui/studio/*.css ui/studio/*.vue ui/studio/*.html ui/studio/package*.json
+recursive-include docs *.png *.jpg
+recursive-include examples *.md *.json

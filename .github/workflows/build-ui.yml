@@ -1,0 +1,45 @@
+name: Build UI
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: UI bundle
+        type: choice
+        options: [all, dashboard, sidebar, card]
+        default: all
+        required: true
+      minify:
+        description: Minify JavaScript
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Test and build selected bundles
+        working-directory: ui
+        env:
+          TARGET: ${{ inputs.target }}
+          MINIFY: ${{ inputs.minify }}
+        run: |
+          npm ci
+          npm test
+          args=(--target "$TARGET" --outdir ../artifacts)
+          if [[ "$MINIFY" == false ]]; then args+=(--no-minify); fi
+          npm run build -- "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-${{ inputs.target }}
+          path: artifacts/*.html
+          if-no-files-found: error

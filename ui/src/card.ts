@@ -1,3 +1,4 @@
+import { version } from "../package.json";
 import { App } from "@modelcontextprotocol/ext-apps";
 import { onLangChange, t, toggleLang } from "./i18n.js";
 import { renderLightMarkdown } from "./markdown.js";
@@ -240,7 +241,7 @@ function rerenderState(): void {
   }
 }
 
-const app = new App({ name: "Codex Call Card", version: "2.0.0" }, {});
+const app = new App({ name: "Codex Call Card", version }, {});
 
 root.addEventListener("toggle", (event) => {
   const target = event.target as HTMLDetailsElement;

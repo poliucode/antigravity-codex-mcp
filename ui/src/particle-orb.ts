@@ -192,6 +192,7 @@ export class ParticleOrb {
   private frame = 0;
   private reduce = matchMedia("(prefers-reduced-motion: reduce)");
   private ctx: CanvasRenderingContext2D;
+  private readonly dotScale: number;
   constructor(
     private canvas: HTMLCanvasElement,
     size: number,
@@ -200,6 +201,8 @@ export class ParticleOrb {
     canvas.width = canvas.height = Math.round(size * dpr);
     canvas.style.width = canvas.style.height = size + "px";
     this.ctx = canvas.getContext("2d")!;
+    // Keep the small sidebar particles legible at 1x display density.
+    this.dotScale = size <= 48 ? 1.45 : 1;
     const scale = canvas.width / 124;
     this.ctx.setTransform(scale, 0, 0, scale, canvas.width / 2, canvas.height / 2);
     document.addEventListener("visibilitychange", this.redraw);
@@ -268,7 +271,7 @@ export class ParticleOrb {
       let [x, y, z] = pts[i];
       ctx.globalAlpha = Math.max(0.14, Math.min(1, 0.59 + z * 0.39));
       ctx.beginPath();
-      ctx.arc(x, y, Math.max(0.52, 1.18 + z * 0.7 + (i % 9 === 0 ? 0.32 : 0)), 0, TAU);
+      ctx.arc(x, y, this.dotScale * Math.max(0.52, 1.18 + z * 0.7 + (i % 9 === 0 ? 0.32 : 0)), 0, TAU);
       ctx.fill();
     }
 

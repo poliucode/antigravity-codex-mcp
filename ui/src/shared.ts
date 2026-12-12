@@ -1,3 +1,6 @@
+import { escapeHtml, formatTokens, formatDuration } from "./format.js";
+export { escapeHtml, formatTokens, formatDuration };
+import { pathParts } from "./path-text.js";
 import {
   applyDocumentTheme,
   applyHostStyleVariables,
@@ -319,32 +322,6 @@ export interface HealthPayload {
   errors?: string[];
 }
 
-export function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-export function formatDuration(ms?: number | null): string {
-  if (ms === undefined || ms === null || Number.isNaN(ms)) return "—";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const m = Math.floor(sec / 60);
-  const s = Math.round(sec % 60);
-  return `${m}m ${s}s`;
-}
-
-export function formatTokens(n?: number | null): string {
-  if (n === undefined || n === null || Number.isNaN(n)) return "0";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 10_000) return `${(n / 1000).toFixed(1)}K`;
-  return n.toLocaleString();
-}
-
 export function shortCwd(cwd?: string | null): string {
   if (!cwd) return "";
   const parts = cwd.replaceAll("\\", "/").split("/").filter(Boolean);
@@ -544,10 +521,11 @@ export function renderFileChips(files?: ChangedFile[]): string {
   return `<div class="chips">${files
     .map(({ path, status }) => {
       const { dir, name } = splitFilePath(path);
+      const [stem, tail] = pathParts(name);
       const badge = status === "??" ? "A" : status.slice(0, 1).toUpperCase() || "M";
       return `<button type="button" class="file-chip" data-file="${escapeHtml(path)}" title="${escapeHtml(t("openFileTitle", { path }))}">
         <span class="file-badge ${fileStatusTone(status)}">${escapeHtml(badge)}</span>
-        <span class="file-path">${dir ? `<span class="file-dir">${escapeHtml(dir)}</span>` : ""}<span class="file-name">${escapeHtml(name)}</span></span>
+        <span class="file-path">${dir ? `<span class="file-dir">${escapeHtml(dir)}</span>` : ""}<span class="file-name">${escapeHtml(stem)}<span class="file-tail">${escapeHtml(tail)}</span></span></span>
       </button>`;
     })
     .join("")}</div>`;

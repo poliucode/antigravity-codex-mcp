@@ -1,0 +1,169 @@
+/* Shared by the MCP sidebar and the standalone Vue preview. */
+.session-view {
+  --panel: var(--paper, var(--fg-surface));
+  --text: var(--ink, var(--fg-text));
+  --hint: var(--muted, var(--fg-muted));
+  --line: var(--edge, var(--fg-border));
+  --brand: #6254d8;
+  --success: #087960;
+  --signal: color-mix(in srgb, var(--phase, #758391) 65%, var(--text));
+  --tint: color-mix(in srgb, var(--phase, #758391) 10%, var(--panel));
+  --card-shadow: 0 2px 5px #26235106, 0 6px 16px #26235104;
+  background: linear-gradient(165deg, color-mix(in srgb, var(--brand) 5%, var(--panel)), transparent 165px), var(--panel);
+  font-variant-numeric: tabular-nums;
+}
+[data-theme="dark"] .session-view, .session-view.dark {
+  --brand: #b4a9ff;
+  --success: #56dbba;
+  --signal: color-mix(in srgb, var(--phase, #758391) 55%, white);
+  --tint: color-mix(in srgb, var(--phase, #758391) 16%, var(--panel));
+  --card-shadow: 0 4px 14px #07061526;
+}
+.session-view .signal-row {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding-left: 4px;
+  gap: 5px;
+  overflow: hidden;
+  border-radius: 12px;
+  color: var(--signal);
+  background: linear-gradient(105deg, var(--tint), color-mix(in srgb, var(--tint) 40%, var(--panel)) 55%, var(--tint));
+}
+.signal-row canvas {
+  flex: none;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--panel) 44%, transparent 53%);
+}
+[data-theme="dark"] .signal-row canvas, .dark .signal-row canvas {
+  filter: brightness(1.3);
+}
+.signal-row .signal-title {
+  flex: none;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 650;
+  letter-spacing: .02em;
+  white-space: nowrap;
+  color: inherit;
+}
+.signal-row .session-wave {
+  margin-left: auto;
+  height: 100%;
+  width: 55%;
+  min-width: 0;
+  flex: 0 1 55%;
+  color: color-mix(in srgb, var(--phase) 75%, var(--signal));
+  mask-image: linear-gradient(90deg, transparent, black 48%);
+}
+.session-view .model-tile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  text-align: left;
+  color: var(--text);
+  line-height: 1.5;
+  box-shadow: var(--card-shadow);
+}
+.session-view button.model-tile:is(:hover, [aria-expanded="true"]) {
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--line));
+  background: color-mix(in srgb, var(--brand) 4%, var(--panel));
+}
+.model-symbol {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #998aff, #5145c5);
+  box-shadow: inset 0 1px 2px #ffffff70, 0 3px 6px #6455e025;
+}
+.model-symbol svg { width: 19px; height: 19px; color: white; }
+.model-info { min-width: 0; flex: 1; font-size: 14px; font-weight: 600; }
+.model-info small { display: block; color: var(--hint); font-size: 12px; font-weight: 400; margin-top: 2px; }
+.model-info .model-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; overflow: hidden; }
+.model-meta span { position: relative; min-width: 0; }
+.model-meta span + span::before { content: "·"; position: absolute; left: -10px; }
+.model-tile .model-arrow { color: var(--hint); width: 15px; height: 15px; flex: none; }
+.model-tile[aria-expanded="true"] .model-arrow { transform: rotate(90deg); }
+.session-view .section-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 650;
+  margin: 6px 0 0;
+  line-height: 22px;
+}
+.section-label svg { color: var(--brand); width: 16px; height: 16px; }
+.section-label .count {
+  font-size: 11px;
+  border-radius: 6px;
+  padding: 0 6px;
+  line-height: 18px;
+  background: color-mix(in srgb, var(--brand) 9%, var(--panel));
+  color: var(--brand);
+}
+.timeline { margin: 0; padding: 0; list-style: none; }
+.timeline .event {
+  display: flex;
+  position: relative;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 3px;
+  font-size: 13px;
+  line-height: 21px;
+  color: var(--text);
+}
+.event:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 13px;
+  top: 30px;
+  bottom: -7px;
+  width: 1px;
+  background: color-mix(in srgb, var(--success) 24%, var(--line));
+}
+.event .node {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  color: var(--success);
+  background: color-mix(in srgb, currentColor 11%, var(--panel));
+}
+.event .node svg { width: 13px; height: 13px; color: inherit; stroke-width: 2.3; }
+.event.live .node, .event.stopped .node { color: var(--signal); background: var(--tint); }
+.event.live { color: var(--signal); font-weight: 600; }
+.event-label { min-width: 0; flex: 1; white-space: pre-wrap; }
+.event time { flex: none; font-size: 11px; color: var(--hint); }
+.session-result {
+  background: color-mix(in srgb, var(--brand) 4%, var(--panel));
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: var(--text);
+}
+.session-view .session-result .section-label { margin: 0 0 7px; }
+@media (prefers-reduced-motion: no-preference) {
+  .signal-row[data-live="true"] .session-wave g:first-child {
+    animation: drift 4.5s ease-in-out infinite alternate;
+  }
+  .signal-row[data-live="true"] .session-wave g:last-child {
+    animation: drift 3s ease-in-out infinite alternate-reverse;
+  }
+  .event.live .node { animation: radiate 2s ease-out infinite; }
+  .model-arrow { transition: transform .17s ease; }
+}
+@keyframes drift { to { transform: translateX(-21px); } }
+@keyframes radiate {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 22%, transparent); }
+  to { box-shadow: 0 0 0 6px transparent; }
+}

@@ -49,7 +49,7 @@ export function accountsHTML(accounts: Account[], snap: TelemetrySnapshot | null
         )
         .join("");
       return `<article class="fg-shell section" style="min-width:0;overflow-wrap:anywhere">
- <div class="section-head"><h3>${esc(a.name)} <small class="muted">${esc(a.id)}</small></h3>
+ <div class="section-head"><h3>${esc(a.name)} ${a.name !== a.id ? `<small class="muted">${esc(a.id)}</small>` : ""}</h3>
  ${local ? "" : `<button class="btn" data-wallet="${esc(a.id)}" ${a.refreshing ? "disabled" : ""}>${tr("刷新", "Refresh")}</button>`}</div>
  <p class="muted">${state}${time ? " · " + esc(time) : ""}</p>
  ${a.error ? `<p role="status">${esc(a.error)}</p>` : ""}
@@ -78,22 +78,21 @@ export function modelRows(
       .slice(0, 80)
       .map((m) => {
         const ro = m.can_write === false;
-        const info = [
-          m.provider_name,
-          m.provider,
-          m.tool_mode === "disabled"
-            ? tr("纯文本", "Text only")
-            : slot === "ask" || ro
-              ? tr("只读", "Read only")
-              : tr("可写", "Write"),
-          m.tool_mode === "write_no_cmd" ? tr("禁用命令", "No shell") : "",
-          balance(lookup.get(m.provider || "")),
-        ]
-          .filter(Boolean)
-          .join(" · ");
+        const capability = m.tool_mode === "disabled"
+          ? tr("纯文本", "Text only")
+          : slot === "ask" || ro ? tr("只读", "Read only") : tr("可写", "Write");
+        const provider = [m.provider_name, m.provider !== m.provider_name ? m.provider : ""].filter(Boolean).join(" · ");
+        const amount = balance(lookup.get(m.provider || ""));
+        const name = m.display_name || m.id;
         return `<div class="picker-row">
- <button class="btn" aria-pressed="${stars.has(m.id)}" data-star="${esc(m.id)}" aria-label="${tr("收藏", "Favorite")}">${stars.has(m.id) ? "★" : "☆"}</button>
- <button data-pick="${esc(m.id)}" aria-pressed="${m.id === selected}" ${slot === "task" && ro ? "disabled" : ""}><b>${esc(m.display_name)}</b> <small>${esc(m.id)}</small><div class="muted">${esc(info)}</div></button></div>`;
+          <button class="favorite" aria-pressed="${stars.has(m.id)}" data-star="${esc(m.id)}"
+            aria-label="${tr("收藏", "Favorite")} ${esc(name)}">${stars.has(m.id) ? "★" : "☆"}</button>
+          <button class="model-choice" data-pick="${esc(m.id)}" aria-pressed="${m.id === selected}" ${slot === "task" && ro ? "disabled" : ""}>
+            <span class="choice-name"><b>${esc(name)}</b>${name !== m.id ? `<small>${esc(m.id)}</small>` : ""}</span>
+            <span class="choice-source">${esc(provider)}</span>
+            <span class="choice-mode">${capability}${m.tool_mode === "write_no_cmd" ? tr(" · 禁用命令", " · No shell") : ""}</span>
+            <span class="choice-quota">${esc(amount)}</span>
+          </button></div>`;
       })
       .join("") +
       (models.length > 80 ? tr("仅显示前 80 项，请继续搜索", "Showing 80 results. Refine your search.") : "") ||

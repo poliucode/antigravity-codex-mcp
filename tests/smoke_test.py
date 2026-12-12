@@ -60,12 +60,12 @@ def main() -> None:
 
             list_resp = send_rpc(proc, 2, "tools/list", {})
             tools = [t["name"] for t in list_resp["result"]["tools"]]
-            assert len(tools) == 10, f"Expected 10 tools, got {tools}"
+            assert len(tools) == 17, f"Expected 17 tools, got {tools}"
             print("tools/list OK:", tools)
 
             res_list = send_rpc(proc, 3, "resources/list", {})
             uris = [r["uri"] for r in res_list["result"]["resources"]]
-            assert uris == ["ui://codex/card.html", "ui://codex/dashboard.html"], uris
+            assert uris == ["ui://codex/sidebar.html", "ui://codex/dashboard.html"], uris
 
             for idx, uri in enumerate(uris, start=4):
                 res_read = send_rpc(proc, idx, "resources/read", {"uri": uri})
