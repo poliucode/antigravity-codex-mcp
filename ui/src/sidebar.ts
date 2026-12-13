@@ -40,7 +40,7 @@ html, body { background: var(--fg-surface); }
   padding: 14px 16px; width: 100%; max-width: 100%; overflow-wrap: anywhere;
 }
 .sb-card > * { min-width: 0; }
-.sb-card [hidden], .sb-card > :empty { display: none; }
+.sb-card [hidden], .sb-card > :empty { display: none !important; }
 .sb-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
 .sb-head-title { font-size: 15px; font-weight: 650; }
 .sb-head .btn { padding: 5px 7px; color: var(--fg-muted); background: transparent; }
@@ -294,13 +294,12 @@ function matchFocusSession(sessions: SessionGroup[], hint: FocusHint | null): Se
   const sk = (hint.session_key || "").trim();
   const proj = (hint.project || "").trim();
   if (!tid && !sk && !proj) return undefined;
-  const matching = sessions.filter(
+  return sessions.find(
     (s) =>
       (!proj || s.project.toLowerCase() === proj.toLowerCase()) &&
       (!tid || s.turns.some((x) => x.thread_id === tid)) &&
       (!sk || s.sessionKey === sk),
   );
-  return matching.length === 1 ? matching[0] : undefined;
 }
 
 function resolveViewSelection(sessions: SessionGroup[]) {
@@ -311,10 +310,14 @@ function resolveViewSelection(sessions: SessionGroup[]) {
     selectedSessionId = match.id;
     selectedTurnCallId = null;
   }
-  const session =
+  let session =
     sessions.find((x) => x.id === selectedSessionId) ||
     sessions.find((x) => x.turns.some((t) => t.call_id === lastFocusedTopCallId)) ||
-    (!selectedSessionId && sessions.length === 1 ? sessions[0] : undefined);
+    sessions[0];
+  if (session && !session.isRunning && !hostBinding && sessions[0]?.isRunning) {
+    session = sessions[0];
+    selectedTurnCallId = null;
+  }
   if (!session) return null;
   selectedSessionId = session.id;
   if (lastFocusedTopCallId !== session.latest.call_id) {
@@ -679,9 +682,6 @@ async function fetchTelemetry() {
     disconnected = false;
     if (!data.unchanged) snapshot = data;
     if (!data.unchanged || restored) renderState(restored);
-    if (!scope && boundRow?.workspace_id && boundRow.session_key) {
-      scope = { workspace_id: boundRow.workspace_id, session_key: boundRow.session_key };
-    }
   } catch {
     if (generation === pollGeneration) {
       disconnected = true;

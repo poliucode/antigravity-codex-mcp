@@ -18,6 +18,8 @@ test("a single debug target writes only its standalone bundle", (t) => {
   assert.match(html, /<title>Codex Status<\/title>/);
   assert.match(html, /function render[A-Za-z]+\(/);
   assert.match(html, /\.ui-switch/);
+  assert.match(html, /\.session-view\s+\[hidden\]/);
+  assert.doesNotMatch(html, /!selectedSessionId\s*&&\s*sessions\.length\s*===\s*1/);
 });
 
 test("invalid build targets fail before writing bundles", () => {

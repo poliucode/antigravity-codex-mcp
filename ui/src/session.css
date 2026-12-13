@@ -70,6 +70,9 @@
   line-height: 1.5;
   box-shadow: var(--card-shadow);
 }
+.session-view [hidden] {
+  display: none !important;
+}
 .session-view button.model-tile:is(:hover, [aria-expanded="true"]) {
   border-color: color-mix(in srgb, var(--brand) 42%, var(--line));
   background: color-mix(in srgb, var(--brand) 4%, var(--panel));
