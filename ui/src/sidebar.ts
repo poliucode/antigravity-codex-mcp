@@ -2,7 +2,7 @@ import { version } from "../package.json";
 import { tr } from "./workbench.js";
 import type { QuotaPayload, SettingsPayload } from "./shared.js";
 import { App } from "@modelcontextprotocol/ext-apps";
-import { onLangChange, t, toggleLang } from "./i18n.js";
+import { getLang, onLangChange, t, toggleLang } from "./i18n.js";
 import { sessionWave } from "./session-wave.js";
 import { ICONS, stepKindIcon } from "./icons.js";
 import { renderLightMarkdown } from "./markdown.js";
@@ -36,15 +36,14 @@ ${FROSTED_BASE_CSS}
 html, body { width: 100%; max-width: 100%; overflow-x: hidden; }
 html, body { background: var(--fg-surface); }
 .sb-card {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px;
-  padding: 14px 16px; width: 100%; max-width: 100%; overflow-wrap: anywhere;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+  padding: 10px 12px; width: 100%; max-width: 100%; overflow-wrap: anywhere;
 }
 .sb-card > * { min-width: 0; }
 .sb-card [hidden], .sb-card > :empty { display: none !important; }
 .sb-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
-.sb-head-title { font-size: 15px; font-weight: 650; }
-.sb-head .btn { padding: 5px 7px; color: var(--fg-muted); background: transparent; }
-.sb-session { font-size: 12px; color: var(--fg-muted); margin-top: -9px; padding-bottom: 9px; border-bottom: 1px solid var(--fg-border); }
+.sb-head-title { font-size: 14px; font-weight: 650; }
+.sb-head .btn { padding: 4px 7px; color: var(--fg-muted); background: transparent; }
 .sb-files .file-path {
   min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
   text-align: left; overflow: visible;
@@ -87,20 +86,22 @@ html, body { background: var(--fg-surface); }
   @keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.42; } }
 }
 .sb-summary .md-body {
-  padding: 0; border: 0; background: transparent; font-size: 13px; line-height: 1.65; gap: 5px;
+  padding: 0; border: 0; background: transparent; font-size: 12px; line-height: 1.55; gap: 4px;
 }
-.sb-summary .md-h { font-size: 13px; }
+.sb-summary .md-body p { margin: 0; }
+.sb-summary .md-body ul { margin: 0; padding-left: 14px; display: grid; gap: 3.5px; }
+.sb-summary .md-h { font-size: 12.5px; }
 .sb-summary .md-code { font-size: 11px; }
-.sb-files { display: grid; gap: 6px; padding-top: 2px; min-width: 0; }
+.sb-files { display: grid; gap: 5px; padding-top: 2px; min-width: 0; }
 .sb-files-title { font-size: 11px; font-weight: 600; color: var(--fg-muted); }
 .sb-err {
-  padding: 8px 10px; border-radius: var(--fg-radius-sm);
+  padding: 7px 9px; border-radius: var(--fg-radius-sm);
   background: color-mix(in srgb, var(--fg-err) 10%, transparent);
   color: var(--fg-err); font-size: 11.5px; overflow-wrap: anywhere;
 }
 .sb-foot {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px;
-  padding-top: 9px; border-top: 1px solid var(--fg-border);
+  padding-top: 7px; border-top: 1px solid var(--fg-border);
   font-size: 11px; color: var(--fg-muted);
 }
 `;
@@ -164,7 +165,10 @@ let hasFocusSignal = false;
 
 let pollTimer: number | null = null;
 let lastRenderSig = "";
-let lastSessionOptions = "";
+let latestSessions: SessionGroup[] = [];
+let lastMenuRenderSig = "";
+let expandedResultCallId = "";
+let currentSummaryText = "";
 let quotaData: QuotaPayload | null = null;
 let showCodexQuota = true;
 let lastQuotaFetchAt = 0;
@@ -360,35 +364,154 @@ function sessionName(session: SessionGroup) {
     session.threadId || session.id;
 }
 
-function renderSessionBar(sessions: SessionGroup[], globalTop: ReturnType<typeof newestCall>) {
-  const select = document.getElementById("sb-session-select") as HTMLSelectElement;
-  const jump = document.getElementById("sb-live-jump") as HTMLButtonElement;
-  let options = `<option value="auto">${tr("自动跟随最新", "Auto-follow latest")}</option>`;
+const STEP_ITEM_ZH: Record<string, [string, string]> = {
+  "command execution": ["开始执行命令", "完成命令执行"],
+  "file changes": ["开始修改文件", "完成文件修改"],
+  reasoning: ["开始思考推理", "完成思考推理"],
+  "agent message": ["开始生成回复", "完成回复生成"],
+  "mcp tool call": ["开始调用 MCP 工具", "完成 MCP 工具调用"],
+  "dynamic tool call": ["开始调用工具", "完成工具调用"],
+  "web search": ["开始网页检索", "完成网页检索"],
+  plan: ["开始制定计划", "完成计划制定"],
+  read: ["开始读取文件", "完成文件读取"],
+  search: ["开始检索代码", "完成代码检索"],
+  testing: ["开始运行测试", "完成测试运行"],
+};
+
+const STEP_EXACT_ZH: Record<string, string> = {
+  starting: "开始执行",
+  "turn started": "开始本轮执行",
+  "turn completed": "完成本轮执行",
+  "turn failed": "本轮执行失败",
+  "turn cancelled": "已取消本轮执行",
+  "turn interrupted": "已中止本轮执行",
+};
+
+function localizeStepLabel(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed || getLang() !== "zh") return trimmed;
+  const exact = STEP_EXACT_ZH[trimmed.toLowerCase()];
+  if (exact) return exact;
+  const m = trimmed.match(/^(Started|Completed)\s+(.+)$/i);
+  if (m) {
+    const pair = STEP_ITEM_ZH[m[2].trim().toLowerCase()];
+    if (pair) return m[1].toLowerCase() === "started" ? pair[0] : pair[1];
+  }
+  return trimmed;
+}
+
+const sessionMenu = document.createElement("div");
+sessionMenu.id = "sb-session-menu";
+sessionMenu.hidden = true;
+sessionMenu.innerHTML = `<input type="text" id="sb-session-search" autocomplete="off" /><div id="sb-session-list"></div>`;
+document.body.append(sessionMenu);
+const sessionSearchEl = sessionMenu.querySelector<HTMLInputElement>("#sb-session-search")!;
+const sessionListEl = sessionMenu.querySelector<HTMLDivElement>("#sb-session-list")!;
+
+function hideSessionMenu(): void {
+  sessionMenu.hidden = true;
+  document.getElementById("sb-session-trigger")?.setAttribute("aria-expanded", "false");
+}
+
+function renderSessionMenuList(): void {
+  const q = sessionSearchEl.value.trim().toLowerCase();
+  const autoSelected = !manualLockSessionId;
+  const sig = JSON.stringify([
+    getLang(),
+    q,
+    manualLockSessionId,
+    latestSessions.map((s) => [s.id, s.isRunning, s.latest.status, s.latest.model, sessionName(s)]),
+  ]);
+  if (sig === lastMenuRenderSig) return;
+  lastMenuRenderSig = sig;
+
+  const autoRow = !q || "自动跟随最新 auto live".includes(q)
+    ? `<button type="button" class="sb-session-item" data-pick-session="auto" data-selected="${autoSelected}">
+        <span class="sb-session-dot is-auto"></span>
+        <span class="sb-session-item-main">${escapeHtml(tr("自动跟随最新", "Auto-follow latest"))}</span>
+        <span class="sb-session-item-model">${autoSelected ? escapeHtml(tr("当前", "Current")) : ""}</span>
+      </button>`
+    : "";
+
+  let html = autoRow;
   for (const active of [true, false]) {
-    const group = sessions.filter((session) => session.isRunning === active);
+    const group = latestSessions.filter(
+      (s) => s.isRunning === active && (!q || sessionName(s).toLowerCase().includes(q) || (s.latest.model || "").toLowerCase().includes(q)),
+    );
     if (!group.length) continue;
-    options += `<optgroup label="${active ? tr("进行中", "Active") : tr("最近", "Recent")}">${group.map((session) => {
-      const state = active ? "●" : session.latest.status === "completed" ? "✓" :
-        session.latest.status === "cancelled" ? "–" : "×";
-      return `<option value="${escapeHtml(session.id)}">${escapeHtml(
-        `${state} ${sessionName(session)} · ${session.latest.model || "default"}`,
-      )}</option>`;
-    }).join("")}</optgroup>`;
+    html += `<div class="sb-session-group">${escapeHtml(active ? tr("进行中", "Active") : tr("最近会话", "Recent"))}</div>`;
+    html += group.map((session) => {
+      const dotClass = active
+        ? "sb-session-dot"
+        : session.latest.status === "completed"
+          ? "sb-session-dot"
+          : session.latest.status === "cancelled"
+            ? "sb-session-dot is-stop"
+            : "sb-session-dot is-err";
+      const isSelected = manualLockSessionId === session.id;
+      return `<button type="button" class="sb-session-item" data-pick-session="${escapeHtml(session.id)}" data-selected="${isSelected}">
+        <span class="${dotClass}"></span>
+        <span class="sb-session-item-main">${escapeHtml(sessionName(session))}</span>
+        <span class="sb-session-item-model">${escapeHtml(session.latest.model || "default")}</span>
+      </button>`;
+    }).join("");
+  }
+
+  if (manualLockSessionId && !latestSessions.some((s) => s.id === manualLockSessionId)) {
+    html += `<button type="button" class="sb-session-item" data-pick-session="${escapeHtml(manualLockSessionId)}" data-selected="true">
+      <span class="sb-session-dot is-stop"></span>
+      <span class="sb-session-item-main">${escapeHtml(tr("已锁定的会话", "Locked session"))}</span>
+    </button>`;
+  }
+
+  sessionListEl.innerHTML = html || `<div style="padding:8px;font-size:12px;color:var(--fg-muted);text-align:center;">${escapeHtml(tr("无匹配会话", "No matching sessions"))}</div>`;
+}
+
+function positionAndOpenSessionMenu(): void {
+  const trigger = document.getElementById("sb-session-trigger");
+  if (!trigger) return;
+  hideStepTip();
+  sessionSearchEl.placeholder = tr("搜索项目或会话…", "Filter sessions…");
+  sessionSearchEl.value = "";
+  lastMenuRenderSig = "";
+  renderSessionMenuList();
+  const rect = trigger.getBoundingClientRect();
+  const top = Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - 160));
+  sessionMenu.style.top = `${top}px`;
+  sessionListEl.style.maxHeight = `${Math.max(120, Math.min(240, window.innerHeight - top - 64))}px`;
+  sessionMenu.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  window.setTimeout(() => sessionSearchEl.focus(), 0);
+}
+
+function renderSessionSwitcher(sessions: SessionGroup[], globalTop: ReturnType<typeof newestCall>, activeSession: SessionGroup | null) {
+  latestSessions = sessions;
+  const trigger = document.getElementById("sb-session-trigger") as HTMLButtonElement | null;
+  const dot = document.getElementById("sb-session-dot");
+  const jump = document.getElementById("sb-live-jump") as HTMLButtonElement | null;
+  if (trigger) {
+    trigger.disabled = !sessions.length && !manualLockSessionId;
+  }
+  if (dot) {
+    dot.className = "sb-session-dot";
+    if (!manualLockSessionId) {
+      dot.classList.add("is-auto");
+    } else if (activeSession && !activeSession.isRunning) {
+      if (activeSession.latest.status === "cancelled") dot.classList.add("is-stop");
+      else if (activeSession.latest.status !== "completed") dot.classList.add("is-err");
+    }
   }
   const locked = sessions.find((x) => x.id === manualLockSessionId);
-  if (manualLockSessionId && !locked) {
-    options += `<option value="${escapeHtml(manualLockSessionId)}">${tr("已锁定的会话", "Locked session")}</option>`;
+  if (jump) {
+    jump.hidden = !manualLockSessionId || !(
+      sessions.some((x) => x.id !== manualLockSessionId && x.isRunning) ||
+      (globalTop && globalTop.session.id !== manualLockSessionId &&
+        (!locked || Date.parse(globalTop.turn.timestamp) >= Date.parse(locked.latest.timestamp)))
+    );
   }
-  if (options !== lastSessionOptions) {
-    select.innerHTML = options;
-    lastSessionOptions = options;
+  if (!sessionMenu.hidden) {
+    renderSessionMenuList();
   }
-  select.value = manualLockSessionId || "auto";
-  jump.hidden = !manualLockSessionId || !(
-    sessions.some((x) => x.id !== manualLockSessionId && x.isRunning) ||
-    (globalTop && globalTop.session.id !== manualLockSessionId &&
-      (!locked || Date.parse(globalTop.turn.timestamp) >= Date.parse(locked.latest.timestamp)))
-  );
 }
 
 function formatQuotaReset(resetsAt?: number | null): string {
@@ -453,13 +576,10 @@ async function fetchQuota(force = false): Promise<void> {
 function mountShell(): void {
   orb?.destroy();
   orb = null;
-  lastRenderSig = lastSessionOptions = "";
+  lastRenderSig = lastMenuRenderSig = "";
   hideStepTip();
+  hideSessionMenu();
   root.innerHTML = `
-    <div id="sb-session-bar">
-      <select id="sb-session-select" aria-label="${tr("会话", "Session")}"></select>
-      <button type="button" id="sb-live-jump" hidden>${tr("回到最新会话", "Jump to live")}</button>
-    </div>
     <section class="session-view sb-card" id="sb-card">
       <div class="sb-head">
         <span class="sb-head-title">${tr("当前会话", "Current chat")}</span>
@@ -468,7 +588,16 @@ function mountShell(): void {
           ${renderLangButton()}
         </div>
       </div>
-      <div class="sb-session" id="sb-session" aria-live="polite"></div>
+      <div class="sb-session-row">
+        <button type="button" class="sb-session-trigger" id="sb-session-trigger" aria-haspopup="listbox" aria-expanded="false">
+          <span class="sb-session-dot is-auto" id="sb-session-dot" aria-hidden="true"></span>
+          <span id="sb-session" aria-live="polite"></span>
+          <svg class="sb-session-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m4 6 4 4 4-4"/>
+          </svg>
+        </button>
+        <button type="button" id="sb-live-jump" hidden>● ${tr("新会话", "Live")}</button>
+      </div>
       <div class="sb-hero signal-row" id="sb-hero">
         ${sessionWave}
         <div class="signal-main">
@@ -513,17 +642,17 @@ function mountShell(): void {
 
 function renderState(force = false): void {
   if (!snapshot) {
-    renderSessionBar([], undefined);
+    renderSessionSwitcher([], undefined, null);
     return;
   }
   const allSessions = buildSessionGroups(snapshot);
   const globalTop = newestCall(allSessions);
-  renderSessionBar(allSessions, globalTop);
   const resolved = resolveViewSelection(allSessions, globalTop);
 
   const session = resolved?.session || null;
   const rec = resolved?.turn || null;
   const isRunning = Boolean(rec?._isRunning);
+  renderSessionSwitcher(allSessions, globalTop, session);
 
   const sig =
     rec && session
@@ -589,7 +718,7 @@ function renderState(force = false): void {
   const sessionLabel = document.getElementById("sb-session")!;
   sessionLabel.textContent = session
     ? sessionName(session)
-    : "";
+    : tr("暂无会话", "No session yet");
   boundRow = rec;
   if (!rec || !session) {
     if (lastRenderedRunning) {
@@ -614,7 +743,11 @@ function renderState(force = false): void {
       delete stepsEl.dataset.markup;
     }
     refreshStepTip();
-    if (summaryEl) summaryEl.innerHTML = "";
+    if (summaryEl) {
+      summaryEl.innerHTML = "";
+      delete summaryEl.dataset.markup;
+    }
+    currentSummaryText = "";
     if (filesEl) filesEl.innerHTML = "";
     if (errEl) errEl.innerHTML = "";
     if (footEl) footEl.innerHTML = "";
@@ -686,10 +819,12 @@ function renderState(force = false): void {
           const active = last && live;
           const stopped = last && !live && phase !== "completed";
           const icon = active ? stepKindIcon(step.kind) : stopped ? ICONS.history : ICONS.check;
+          const displayLabel = localizeStepLabel(step.label);
+          const tipDetail = step.detail || displayLabel;
           return `<li class="event ${active ? "live" : stopped ? "stopped" : ""}">
             <span class="node">${icon}</span>
-            <span class="event-label" data-step-tip="${escapeHtml(step.detail || step.label)}"
-              data-step-key="${escapeHtml(JSON.stringify([rec.call_id, step.ts, step.kind, step.label]))}">${escapeHtml(step.label)}</span>
+            <span class="event-label" data-step-tip="${escapeHtml(tipDetail)}"
+              data-step-key="${escapeHtml(JSON.stringify([rec.call_id, step.ts, step.kind, step.label]))}">${escapeHtml(displayLabel)}</span>
             <time>${escapeHtml(formatClockTime(step.ts))}</time>
           </li>`;
         }).join("")}</ol>`
@@ -703,10 +838,34 @@ function renderState(force = false): void {
   refreshStepTip();
 
   if (summaryEl) {
-    summaryEl.innerHTML =
-      !isRunning && rec.summary_preview
-        ? `<div class="sb-summary session-result"><h3 class="section-label">${ICONS.spark}${tr("执行结果", "Result")}</h3>${renderLightMarkdown(rec.summary_preview)}</div>`
-        : "";
+    currentSummaryText = !isRunning && rec.summary_preview ? rec.summary_preview : "";
+    const summaryMarkup = currentSummaryText
+      ? `<div class="sb-summary session-result">
+          <div class="result-head">
+            <h3 class="section-label">${ICONS.spark}${tr("执行结果", "Result")}</h3>
+            <button type="button" class="btn btn-subtle result-copy" id="sb-copy-result">${ICONS.copy}<span>${tr("复制", "Copy")}</span></button>
+          </div>
+          <div class="result-body" id="sb-result-body">
+            ${renderLightMarkdown(currentSummaryText)}
+            <div class="result-fade"></div>
+          </div>
+          <button type="button" class="result-expand" id="sb-result-toggle" hidden></button>
+        </div>`
+      : "";
+    if (summaryEl.dataset.markup !== summaryMarkup) {
+      summaryEl.innerHTML = summaryMarkup;
+      summaryEl.dataset.markup = summaryMarkup;
+    }
+    const bodyEl = summaryEl.querySelector<HTMLElement>("#sb-result-body");
+    const toggleBtn = summaryEl.querySelector<HTMLButtonElement>("#sb-result-toggle");
+    if (bodyEl && toggleBtn) {
+      bodyEl.classList.remove("is-collapsed");
+      const overflowing = bodyEl.scrollHeight > 134;
+      const expanded = expandedResultCallId === rec.call_id;
+      bodyEl.classList.toggle("is-collapsed", overflowing && !expanded);
+      toggleBtn.hidden = !overflowing && !expanded;
+      toggleBtn.textContent = expanded ? tr("收起 ▴", "Collapse ▴") : tr("展开全部 ▾", "Expand all ▾");
+    }
   }
 
   if (filesEl) {
@@ -749,7 +908,7 @@ stepTip.innerHTML = `<button type="button" class="btn btn-subtle">${ICONS.copy}<
 document.body.append(stepTip);
 const stepTipText = stepTip.querySelector<HTMLDivElement>("#sb-step-tip-text")!;
 const stepTipCopy = stepTip.querySelector<HTMLButtonElement>("button")!;
-const stepAnchorSelector = "#sb-session, #sb-hero-model-name, .event-label";
+const stepAnchorSelector = "#sb-session, #sb-hero-model-name, .event-label, .md-file-pill";
 let tipAnchor: HTMLElement | null = null;
 let tipOpenTimer = 0;
 let tipCloseTimer = 0;
@@ -835,12 +994,23 @@ stepTipCopy.addEventListener("click", async () => {
   flashCopyButton(stepTipCopy);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") hideStepTip();
+  if (event.key === "Escape") {
+    hideStepTip();
+    hideSessionMenu();
+  }
 });
 document.addEventListener("scroll", (event) => {
   if (!(event.target instanceof Node) || !stepTip.contains(event.target)) hideStepTip();
 }, true);
-window.addEventListener("resize", hideStepTip);
+document.addEventListener("click", (event) => {
+  if (!sessionMenu.hidden && event.target instanceof Node && !sessionMenu.contains(event.target) && !document.getElementById("sb-session-trigger")?.contains(event.target)) {
+    hideSessionMenu();
+  }
+});
+window.addEventListener("resize", () => {
+  hideStepTip();
+  hideSessionMenu();
+});
 
 function scheduleNextPoll(): void {
   if (pollTimer !== null) {
@@ -886,11 +1056,16 @@ function changeSession(value: string) {
   renderState(true);
 }
 
-root.addEventListener("change", (event) => {
-  const target = event.target;
-  if (target instanceof HTMLSelectElement && target.id === "sb-session-select") {
-    changeSession(target.value);
-  }
+sessionSearchEl.addEventListener("input", () => {
+  lastMenuRenderSig = "";
+  renderSessionMenuList();
+});
+
+sessionListEl.addEventListener("click", (event) => {
+  const item = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-pick-session]") : null;
+  if (!item?.dataset.pickSession) return;
+  changeSession(item.dataset.pickSession);
+  hideSessionMenu();
 });
 
 async function fetchTelemetry() {
@@ -921,8 +1096,29 @@ async function fetchTelemetry() {
 root.addEventListener("click", async (event) => {
   const button = (event.target as HTMLElement).closest("button");
   if (!button) return;
+  if (button.id === "sb-session-trigger") {
+    if (sessionMenu.hidden) positionAndOpenSessionMenu();
+    else hideSessionMenu();
+    return;
+  }
   if (button.id === "sb-live-jump") {
+    hideSessionMenu();
     changeSession("auto");
+    return;
+  }
+  if (button.id === "sb-copy-result" && currentSummaryText) {
+    await copyWithFeedback(currentSummaryText, tr("执行结果", "Result"));
+    flashCopyButton(button);
+    return;
+  }
+  if (button.id === "sb-result-toggle" && boundRow) {
+    expandedResultCallId = expandedResultCallId === boundRow.call_id ? "" : boundRow.call_id;
+    const bodyEl = document.getElementById("sb-result-body");
+    if (bodyEl) {
+      const expanded = expandedResultCallId === boundRow.call_id;
+      bodyEl.classList.toggle("is-collapsed", !expanded);
+      button.textContent = expanded ? tr("收起 ▴", "Collapse ▴") : tr("展开全部 ▾", "Expand all ▾");
+    }
     return;
   }
   if (button.dataset.turnCall) {

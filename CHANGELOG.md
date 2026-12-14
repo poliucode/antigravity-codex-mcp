@@ -3,6 +3,20 @@
 本文件记录 `antigravity-codex-mcp` 的所有重要版本变更。
 <!-- 请统一使用简体中文编写更新日志，GitHub Release 工作流会自动提取对应 `## [x.y.z]` 章节作为发布说明 -->
 
+## [4.0.3] - 2026-12-14
+
+### 优化与新增
+
+- **低调会话切换触发器与不越界自定义下拉浮层（`ui/src/sidebar.ts`、`ui/src/session.css`）**：
+  - 移除顶部独立的 `<select>` 选择栏，将会话切换融合进「当前会话」副标题行（`#sb-session-trigger`），静止状态下仅为低调灰字与微弱下箭头，悬停才浮现微底色。
+  - 点击后在 `document.body` 弹出自定义 Frosted Graphite 浮层菜单（`#sb-session-menu`），宽度严格限制在侧栏内部（`left: 10px; right: 10px` 永不溢出屏幕），支持实时搜索筛选、「自动跟随最新」置顶及状态圆点与模型标签展示；手动锁定旧会话时仅在右侧呈现紧凑 `● 新会话` 胶囊。
+- **「执行结果」文件胶囊化、一键复制与折叠渐隐卡（`ui/src/markdown.ts`、`ui/src/sidebar.ts`、`ui/src/session.css`）**：
+  - 升级轻量 Markdown 解析器，自动将 `[文本](本地路径)` 解析为行内可点击文件胶囊（`.md-file-pill`：隐藏冗长绝对路径，悬停触发防闪烁悬浮卡显示完整路径，点击可在 Antigravity 中打开文件），并支持紧凑 Markdown 表格与安全外链渲染。
+  - 卡片右上角新增一键复制，结果区默认折叠至 `128px` 配合柔和底部渐隐与「展开全部 ▾ / 收起 ▴」开关，避免长结果挤占「变更文件」和底部统计。
+- **执行过程中文化与整体紧凑排版（`ui/src/sidebar.ts`、`ui/src/session.css`）**：
+  - 中文模式下自动将 `Started/Completed command execution`、`reasoning`、`agent message`、`file changes`、`web search` 等执行过程步骤本地化为规范中文（如「开始执行命令」「完成思考推理」），切换到 `EN` 时保持英文。
+  - 全局收紧侧栏卡片间距、时间线行高与图标尺寸，显著提升首屏有效信息密度。
+
 ## [4.0.2] - 2026-12-14
 
 ### 优化与改版
