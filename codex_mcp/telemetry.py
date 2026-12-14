@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 from typing import Any
@@ -35,6 +37,37 @@ class TelemetryStore:
 
     MAX_RECORDS = 2000
     TRIM_THRESHOLD = 2200
+    MAX_CHANGED_FILES = 50
+    SNAPSHOT_CHANGED_FILES = 30
+    MAX_RECORD_BYTES = 32 * 1024
+
+    @staticmethod
+    def _compact_record(
+        record: dict[str, Any], *, max_changed_files: int = 50, max_summary: int = 600,
+        max_prompt: int = 500, max_diff: int = 1500, max_steps: int = 8,
+    ) -> dict[str, Any]:
+        compact = dict(record)
+        files = record.get("changed_files")
+        if isinstance(files, list) and files:
+            total = record.get("changed_files_total")
+            compact["changed_files"] = files[:max_changed_files]
+            compact["changed_files_total"] = max(total if type(total) is int else 0, len(files))
+        for key, limit in (("prompt_preview", max_prompt), ("summary_preview", max_summary),
+                           ("diff_stat", max_diff), ("error", 1000)):
+            value = record.get(key)
+            if isinstance(value, str):
+                compact[key] = value[:limit]
+        steps = record.get("steps")
+        if isinstance(steps, list):
+            compact["steps"] = []
+            for step in steps[max(0, len(steps) - max_steps):]:
+                if isinstance(step, dict):
+                    step = dict(step)
+                    for key, limit in (("label", 240), ("detail", 400)):
+                        if isinstance(step.get(key), str):
+                            step[key] = step[key][:limit]
+                compact["steps"].append(step)
+        return compact
 
     def __init__(self, path: Path | None = None) -> None:
         env_path = os.environ.get("CODEX_TELEMETRY_FILE", "").strip()
@@ -195,11 +228,12 @@ class TelemetryStore:
                 "tool_calls_count": int(tool_calls_count or 0),
                 "prompt_preview": active.get("prompt_preview") or "",
                 "summary_preview": (summary_preview or "")[:600] if self.include_content else "",
-                "steps": [dict(step) for step in (active.get("steps") or [])[-8:]],
-                "changed_files": list(changed_files or []),
+                "steps": active.get("steps") or [],
+                "changed_files": changed_files or [],
                 "diff_stat": (diff_stat or "")[:1500],
                 "error": error,
             }
+            record = self._compact_record(record, max_changed_files=self.MAX_CHANGED_FILES)
             self._append_record_locked(record)
         return record
 
@@ -234,19 +268,49 @@ class TelemetryStore:
             return list(self._cached_records)
 
         records: list[dict[str, Any]] = []
+        needs_compact = False
         try:
-            for line in self.path.read_text(encoding="utf-8", errors="ignore").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    item = json.loads(line)
+            with self.path.open("rb") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    oversized = len(line.rstrip(b"\r\n")) > self.MAX_RECORD_BYTES
+                    try:
+                        item = json.loads(line.decode("utf-8", errors="ignore"))
+                    except ValueError:
+                        item = None
                     if isinstance(item, dict):
+                        files = item.get("changed_files")
+                        oversized |= isinstance(files, list) and len(files) > self.MAX_CHANGED_FILES
+                    if oversized and not needs_compact:
+                        needs_compact = True
+                        records = [self._compact_record(row, max_changed_files=self.MAX_CHANGED_FILES)
+                                   for row in records]
+                    if isinstance(item, dict):
+                        if needs_compact:
+                            item = self._compact_record(item, max_changed_files=self.MAX_CHANGED_FILES)
                         records.append(item)
-                except ValueError:
-                    continue
         except OSError:
             return []
+
+        if needs_compact and self.enabled:
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self.path.parent, suffix=".tmp", delete=False,
+                ) as fh:
+                    tmp_path = Path(fh.name)
+                    for row in records:
+                        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                os.replace(tmp_path, self.path)
+                info = self.path.stat()
+                sig = (info.st_mtime_ns, info.st_size)
+            except OSError:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         self._cached_sig = sig
         self._cached_records = records
@@ -254,7 +318,6 @@ class TelemetryStore:
 
     def sidebar(self, revision=None, workspace=None, session=None):
         """Skip dashboard aggregates and clock-only changes on sidebar polls."""
-        import hashlib
         def matches(row):
             return (not session or row.get("session_key") == session) and (
                 not workspace or row.get("workspace_id") == workspace)
@@ -280,16 +343,18 @@ class TelemetryStore:
         active.sort(key=lambda a: a.pop("last_activity_mono"), reverse=True)
         for item in active:
             item["elapsed_ms"] = int((time.monotonic() - item.pop("started_mono")) * 1000)
-        return {"revision": sig, "active_calls": active, "history": history}
+        return {
+            "revision": sig,
+            "active_calls": active,
+            "history": [self._compact_record(row, max_changed_files=self.SNAPSHOT_CHANGED_FILES, max_diff=600)
+                        for row in history],
+        }
 
-    def get_snapshot(self, *, limit: int = 50, defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    def get_snapshot(
+        self, *, limit: int = 50, defaults: dict[str, Any] | None = None, revision: str | None = None,
+    ) -> dict[str, Any]:
         today = datetime.now().astimezone().date()
         today_str = today.isoformat()
-        daily = {}
-        for offset in range(6, -1, -1):
-            day = today - timedelta(days=offset)
-            day_str = day.isoformat()
-            daily[day_str] = {"date": day_str, "label": day.strftime("%m-%d"), "calls": 0, "tokens": 0, "failed": 0}
         with self._lock:
             now_mono = time.monotonic()
             active_calls: list[dict[str, Any]] = []
@@ -302,10 +367,31 @@ class TelemetryStore:
                 snap["elapsed_ms"] = max(0, int((now_mono - started) * 1000))
                 snap["_sort_key"] = (float(last_act), float(started))
                 active_calls.append(snap)
+            active_calls.sort(key=lambda row: row.pop("_sort_key"), reverse=True)
+            active_sig_rows = [{k: v for k, v in row.items() if k != "elapsed_ms"} for row in active_calls]
+
+            def snapshot_revision(file_sig: tuple[int, int] | None) -> str:
+                return hashlib.sha256(
+                    repr((today_str, limit, defaults or {}, file_sig, active_sig_rows)).encode("utf-8")
+                ).hexdigest()[:20]
+
+            try:
+                info = self.path.stat()
+                file_sig = (info.st_mtime_ns, info.st_size)
+            except OSError:
+                file_sig = None
+            sig = snapshot_revision(file_sig)
+            if revision is not None and revision == sig:
+                return {"unchanged": True, "revision": sig}
             records = self._read_records_locked()
+            if self._cached_sig != file_sig:
+                sig = snapshot_revision(self._cached_sig)
 
-        active_calls.sort(key=lambda x: x.pop("_sort_key"), reverse=True)
-
+        daily = {}
+        for offset in range(6, -1, -1):
+            day = today - timedelta(days=offset)
+            day_str = day.isoformat()
+            daily[day_str] = {"date": day_str, "label": day.strftime("%m-%d"), "calls": 0, "tokens": 0, "failed": 0}
         total_calls = len(records)
         success_count = 0
         failed_count = cancelled_count = 0
@@ -378,9 +464,13 @@ class TelemetryStore:
         cache_hit_rate = round((cached_input_tokens / input_tokens) * 100, 1) if input_tokens > 0 else 0.0
         avg_duration_ms = int(total_duration_ms / total_calls) if total_calls else 0
         p95_duration_ms = sorted(durations)[math.ceil(0.95 * total_calls) - 1] if durations else 0
-        history = list(reversed(records[-max(1, min(int(limit), 200)) :]))
+        history = [
+            self._compact_record(rec, max_changed_files=self.SNAPSHOT_CHANGED_FILES, max_diff=600)
+            for rec in reversed(records[-max(1, min(int(limit), 200)):])
+        ]
 
         return {
+            "revision": sig,
             "active_calls": active_calls,
             "stats": {
                 "today_calls": daily[today_str]["calls"],

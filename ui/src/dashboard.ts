@@ -257,6 +257,9 @@ let providerFilter: ProviderFilter = "all";
 let historyView: HistoryView = "flat";
 let typeFilter: TypeFilter = "all";
 let autoRefresh = true;
+let pollTimer: number | null = null;
+let pollGeneration = 0;
+let windowFocused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
 let snapshot: TelemetrySnapshot | null = null;
 let healthData: HealthPayload | null = null;
 let quotaData: (QuotaPayload & Account) | null = null;
@@ -1125,7 +1128,7 @@ function getFilteredHistory(): TelemetryRecord[] {
 
 function renderHistoryBody(rec: TelemetryRecord): string {
   return `
-    ${rec.changed_files?.length ? renderFileChips(rec.changed_files) : ""}
+    ${renderFileChips(rec.changed_files, rec.changed_files_total)}
     ${rec.summary_preview ? renderLightMarkdown(rec.summary_preview) : ""}
     ${rec.diff_stat ? renderColorizedDiff(rec.diff_stat) : ""}
     ${rec.error ? `<div class="error">${escapeHtml(rec.error)}</div>` : ""}
@@ -1575,18 +1578,46 @@ function setError(message: string): void {
   if (el) el.textContent = message;
 }
 
-async function fetchTelemetry(): Promise<void> {
+function isPollingAllowed(): boolean {
+  return autoRefresh && !document.hidden && windowFocused;
+}
+
+function clearPollTimer(): void {
+  if (pollTimer !== null) {
+    window.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function scheduleNextPoll(): void {
+  clearPollTimer();
+  if (!isPollingAllowed()) return;
+  const intervalMs = (snapshot?.active_calls?.length || 0) > 0 ? 3000 : 20000;
+  pollTimer = window.setTimeout(() => { void fetchTelemetry(); }, intervalMs);
+}
+
+async function fetchTelemetry(forceFull = false): Promise<void> {
+  clearPollTimer();
+  const generation = ++pollGeneration;
   try {
-    const res = await app.callServerTool({ name: "codex_get_telemetry", arguments: { limit: 120 } });
+    const res = await app.callServerTool({
+      name: "codex_get_telemetry",
+      arguments: { limit: 120, ...(!forceFull && snapshot?.revision ? { revision: snapshot.revision } : {}) },
+    });
+    if (generation !== pollGeneration) return;
+    assertToolSuccess(res);
     const data = extractStructuredPayload<TelemetrySnapshot>(res);
     if (data) {
-      snapshot = data;
       setError("");
+      if (data.unchanged) return;
+      snapshot = data;
       renderOverview();
       renderTimeline();
     }
   } catch (err) {
-    setError(String(err));
+    if (generation === pollGeneration) setError(String(err));
+  } finally {
+    if (generation === pollGeneration) scheduleNextPoll();
   }
 }
 
@@ -2488,6 +2519,8 @@ root.addEventListener("click", async (event) => {
     autoRefresh = !autoRefresh;
     button.setAttribute("aria-pressed", String(autoRefresh));
     button.textContent = autoRefresh ? t("autoOn") : t("autoOff");
+    if (autoRefresh) void fetchTelemetry();
+    else clearPollTimer();
     return;
   }
   if (button.id === "refresh") {
@@ -2501,7 +2534,7 @@ root.addEventListener("click", async (event) => {
             : ["tab-system"];
     void runRefreshAction("refresh", t("refreshing"), t("refresh"), targets, true, async () => {
       await Promise.all([
-        fetchTelemetry(),
+        fetchTelemetry(true),
         fetchQuota(true),
         fetchProviders(),
         fetchModels(true),
@@ -2613,7 +2646,7 @@ root.addEventListener("click", async (event) => {
       const res = await app.callServerTool({ name: "codex_clear_telemetry", arguments: {} });
       assertToolSuccess(res);
       showToast(t("clearedToast"));
-      await fetchTelemetry();
+      await fetchTelemetry(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2659,7 +2692,7 @@ root.addEventListener("click", async (event) => {
       button.disabled=false
       button.textContent=t("cancel")
     }
-    await fetchTelemetry();
+    await fetchTelemetry(true);
     return;
   }
   if (button.dataset.closeProject) {
@@ -2706,7 +2739,7 @@ root.addEventListener("input",e=>{if(["model-search","pick-slot"].includes((e.ta
 onLangChange(() => renderShell());
 
 window.setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || !windowFocused || activeClocks.size === 0) return;
   const now = performance.now();
   document.querySelectorAll<HTMLElement>("[data-clock]").forEach((clock) => {
     const start = activeClocks.get(clock.dataset.clock!);
@@ -2714,17 +2747,29 @@ window.setInterval(() => {
   });
 }, 250);
 
-window.setInterval(() => {
-  if (autoRefresh && !document.hidden) void fetchTelemetry();
-}, 3000);
+window.addEventListener("blur", () => {
+  windowFocused = false;
+  clearPollTimer();
+});
+
+window.addEventListener("focus", () => {
+  windowFocused = true;
+  if (isPollingAllowed()) void fetchTelemetry();
+});
 
 document.addEventListener("visibilitychange", () => {
-  if(!document.hidden){void fetchQuota();void fetchModels();if(autoRefresh)void fetchTelemetry()}
+  if (document.hidden) {
+    clearPollTimer();
+    return;
+  }
+  void fetchQuota();
+  void fetchModels();
+  if (isPollingAllowed()) void fetchTelemetry();
 });
 
 app.ontoolresult = (result) => {
   const data = extractStructuredPayload<TelemetrySnapshot>(result);
-  if (data) {
+  if (data && !data.unchanged) {
     snapshot = data;
     renderOverview();
     renderTimeline();

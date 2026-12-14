@@ -107,10 +107,10 @@ def main() -> None:
                 "tools/call",
                 {"name": "codex_get_telemetry", "arguments": {"limit": 10}},
             )
-            t_header, t_data, _ = parse_tool_payload(tel_resp)
+            t_header, t_data, t_structured = parse_tool_payload(tel_resp)
             print("codex_get_telemetry HEADER:", t_header)
-            assert t_data["stats"]["total_calls"] == 1
-            assert t_data["history"][0]["model"] == "gpt-6.1-sol"
+            assert t_structured["stats"]["total_calls"] == 1
+            assert t_structured["history"][0]["model"] == "gpt-6.1-sol"
         finally:
             if proc.stdin:
                 proc.stdin.close()

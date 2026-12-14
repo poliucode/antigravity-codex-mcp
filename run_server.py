@@ -14,6 +14,7 @@ from typing import Any
 
 from codex_mcp import CodexAppServerClient, __version__
 from codex_mcp.client import DEFAULT_SYNC_WAIT_SEC, MAX_SAFE_WAIT_SEC, _resolve_sync_wait, _validate_wait
+from codex_mcp.telemetry import TelemetryStore
 
 
 SERVER_INFO = {"name": "codex-mcp", "version": __version__}
@@ -420,6 +421,9 @@ def _write_stdout(message: dict[str, Any]) -> None:
 
 
 def _bound_structured_content(data: dict[str, Any]) -> dict[str, Any]:
+    def encoded_size(value: Any) -> int:
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
     def truncate(record: dict[str, Any]) -> dict[str, Any]:
         bounded = dict(record)
         for key, limit, suffix in (("text", 8000, " for UI"), ("diff_stat", 4000, "")):
@@ -428,12 +432,61 @@ def _bound_structured_content(data: dict[str, Any]) -> dict[str, Any]:
                 bounded[key] = value[:limit] + f"\n...[truncated{suffix}]"
         return bounded
 
-    encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
-    if len(encoded) <= MAX_STRUCTURED_BYTES:
+    if encoded_size(data) <= MAX_STRUCTURED_BYTES:
         return data
     bounded = truncate(data)
     if isinstance(data.get("result"), dict):
         bounded["result"] = truncate(data["result"])
+    history = bounded.get("history")
+    if isinstance(history, list) and encoded_size(bounded) > MAX_STRUCTURED_BYTES:
+        history = [
+            TelemetryStore._compact_record(
+                row, max_changed_files=10, max_diff=0, max_summary=200, max_prompt=200, max_steps=3,
+            ) if isinstance(row, dict) else row
+            for row in history
+        ]
+        bounded["history"] = history
+        for row in history:
+            if isinstance(row, dict):
+                row.pop("diff_stat", None)
+        if encoded_size(bounded) > MAX_STRUCTURED_BYTES:
+            bounded["history_truncated"] = True
+            for row in history:
+                if isinstance(row, dict):
+                    row.pop("changed_files", None)
+                    row.pop("steps", None)
+            size = encoded_size(bounded)
+            while history and size > MAX_STRUCTURED_BYTES:
+                size -= encoded_size(history.pop()) + (2 if history else 0)
+    size = encoded_size(bounded)
+    if size > MAX_STRUCTURED_BYTES:
+        # Other fields (such as active calls or model stats) can exceed the cap on their own.
+        bounded["structured_content_truncated"] = True
+        field_sizes = sorted(
+            ((encoded_size({key: value}) - 2, key) for key, value in bounded.items()
+             if key not in {"structured_content_truncated", "history_truncated"}),
+            reverse=True,
+        )
+        size = encoded_size(bounded)
+        for field_size, key in field_sizes:
+            if size <= MAX_STRUCTURED_BYTES:
+                break
+            if key == "active_calls" and isinstance(bounded[key], list):
+                bounded[key] = []
+            elif key == "stats" and isinstance(bounded[key], dict):
+                numeric_stats = (
+                    "today_calls", "total_calls", "total_tokens", "success_count", "failed_count",
+                    "cancelled_count", "avg_duration_ms", "p95_duration_ms", "cache_hit_rate",
+                    "input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens",
+                )
+                bounded[key] = {name: bounded[key].get(name, 0) for name in numeric_stats
+                                if type(bounded[key].get(name, 0)) in (int, float)}
+                bounded[key].update(by_model=[], daily_7d=[])
+            else:
+                del bounded[key]
+            size -= field_size + 2
+            if key in bounded:
+                size += encoded_size({key: bounded[key]})
     return bounded
 
 
@@ -463,6 +516,9 @@ def _format_tool_output(tool_name: str, data: dict[str, Any]) -> str:
     elif tool_name in {"codex_manage_threads", "codex_app_threads"}:
         header = f"[Codex Threads Action: {data.get('action')}]"
     elif tool_name in {"codex_open_monitor", "codex_open_status", "codex_get_telemetry"}:
+        if data.get("unchanged"):
+            summary = {"unchanged": True, "revision": data.get("revision")}
+            return "[Model Hub | Unchanged]\n" + json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
         stats = data.get("stats") or {}
         active = data.get("active_calls") or []
         header = (
@@ -470,6 +526,15 @@ def _format_tool_output(tool_name: str, data: dict[str, Any]) -> str:
             f"Today: {stats.get('today_calls', 0)} | Total: {stats.get('total_calls', 0)} | "
             f"Tokens: {stats.get('total_tokens', 0)}]"
         )
+        summary = {
+            "revision": data.get("revision"),
+            "active_calls_count": len(active),
+            "history_count": len(data.get("history") or []),
+            "stats": {key: stats.get(key, 0) for key in ("today_calls", "total_calls", "total_tokens")},
+        }
+        if "focus" in data:
+            summary["focus"] = data["focus"]
+        return header + "\n" + json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
     elif tool_name == "codex_clear_telemetry":
         header = "[Codex Telemetry Cleared]"
     elif tool_name == "codex_app_health":
@@ -630,6 +695,8 @@ def _call_tool(
             limit = raw_limit
         if name == "codex_get_telemetry" and args.get("sidebar"):
             return client.telemetry.sidebar(args.get("revision"), args.get("workspace_id"), args.get("session_key"))
+        if name == "codex_get_telemetry":
+            return client.get_telemetry(limit=limit, revision=_optional_str(args, "revision"))
         snapshot = client.get_telemetry(limit=limit)
         if name == "codex_open_status":
             focus = {

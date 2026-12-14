@@ -111,6 +111,7 @@ export interface TelemetryRecord {
   changed_files?: ChangedFile[];
   diff_stat?: string;
   error?: string | null;
+  changed_files_total?: number;
 }
 
 export interface TelemetrySnapshot {
@@ -518,8 +519,12 @@ function fileStatusTone(status: string): string {
   return "fs-mod";
 }
 
-export function renderFileChips(files?: ChangedFile[]): string {
-  if (!files?.length) return "";
+export function renderFileChips(files: ChangedFile[] = [], total?: number): string {
+  const hiddenCount = typeof total === "number" ? total - files.length : 0;
+  if (!files.length && hiddenCount <= 0) return "";
+  const more = hiddenCount > 0
+    ? `<span class="file-chip file-chip-more" title="${escapeHtml(t("hiddenFilesTitle", { n: hiddenCount }))}">+${hiddenCount}</span>`
+    : "";
   return `<div class="chips">${files
     .map(({ path, status }) => {
       const { dir, name } = splitFilePath(path);
@@ -530,7 +535,7 @@ export function renderFileChips(files?: ChangedFile[]): string {
         <span class="file-path">${dir ? `<span class="file-dir">${escapeHtml(dir)}</span>` : ""}<span class="file-name">${escapeHtml(stem)}<span class="file-tail">${escapeHtml(tail)}</span></span></span>
       </button>`;
     })
-    .join("")}</div>`;
+    .join("")}${more}</div>`;
 }
 
 export function renderStepsStrip(steps?: CallStep[], maxCount = 4): string {
@@ -878,6 +883,7 @@ html, body {
   transition: border-color 140ms ease, background 140ms ease;
 }
 .file-chip:hover { border-color: var(--fg-border-strong); background: var(--fg-surface); }
+.file-chip.file-chip-more { color: var(--fg-muted); cursor: default; border-color: var(--fg-border); background: var(--fg-surface); }
 .file-badge {
   display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px; border-radius: 5px;

@@ -246,6 +246,83 @@ class TestCodexDiscoveryAndConfig(unittest.TestCase):
 
 
 class TestTelemetryStore(unittest.TestCase):
+    def test_finish_call_bounds_files_and_projects_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "telemetry.jsonl"
+            store = codex_client.TelemetryStore(path)
+            store.enabled = True
+            files = [{"path": f"file-{i}", "status": "M"} for i in range(90)]
+            record = store.finish_call("call", status="completed", changed_files=files, diff_stat="a" * 2000)
+            self.assertEqual(record["changed_files"], files[:50])
+            self.assertEqual(record["changed_files_total"], 90)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), record)
+            for snapshot in (store.get_snapshot(), store.sidebar()):
+                projected = snapshot["history"][0]
+                self.assertEqual(projected["changed_files"], files[:30])
+                self.assertEqual(projected["changed_files_total"], 90)
+                self.assertEqual(len(projected["diff_stat"]), 600)
+
+    def test_legacy_history_compacts_atomically(self) -> None:
+        for trigger in ("bytes", "files"):
+            with self.subTest(trigger=trigger), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "telemetry.jsonl"
+                store = codex_client.TelemetryStore(path)
+                store.enabled = True
+                files = [{"path": f"file-{i}", "status": "M"} for i in range(75 if trigger == "files" else 5)]
+                legacy = {
+                    "call_id": "legacy", "changed_files": files, "changed_files_total": 100,
+                    "summary_preview": "\u5b57" * (12000 if trigger == "bytes" else 1000),
+                    "prompt_preview": "p" * 700, "diff_stat": "d" * 2000, "error": "e" * 1500,
+                    "steps": [{"seq": i, "label": "l" * 300, "detail": "d" * 500} for i in range(10)],
+                }
+                path.write_text(json.dumps({"call_id": "older"}) + "\n"
+                                + json.dumps(legacy, ensure_ascii=False) + "\n", encoding="utf-8")
+                with mock.patch("codex_mcp.telemetry.os.replace", wraps=os.replace) as replace:
+                    snapshot = store.get_snapshot()
+                replace.assert_called_once()
+                source, target = replace.call_args.args
+                self.assertEqual((source.parent, source.suffix, target), (path.parent, ".tmp", path))
+                self.assertFalse(source.exists())
+                rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([row["call_id"] for row in rows], ["older", "legacy"])
+                record = rows[1]
+                self.assertEqual(record["changed_files"], files[:50])
+                self.assertEqual(record["changed_files_total"], 100)
+                for field, limit in (("summary_preview", 600), ("prompt_preview", 500),
+                                     ("diff_stat", 1500), ("error", 1000)):
+                    self.assertEqual(len(record[field]), limit)
+                self.assertEqual([step["seq"] for step in record["steps"]], list(range(2, 10)))
+                self.assertEqual(len(record["steps"][0]["label"]), 240)
+                self.assertEqual(len(record["steps"][0]["detail"]), 400)
+                self.assertEqual(store._cached_sig, (path.stat().st_mtime_ns, path.stat().st_size))
+                self.assertEqual(store.get_snapshot(revision=snapshot["revision"]),
+                                 {"unchanged": True, "revision": snapshot["revision"]})
+
+    def test_snapshot_revision_tracks_active_state_and_finished_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = codex_client.TelemetryStore(Path(tmp) / "telemetry.jsonl")
+            store.enabled = True
+            initial = store.get_snapshot()
+            call_id = store.start_call(tool="codex_ask", model=None, reasoning_effort=None,
+                                       sandbox="read-only", cwd=tmp, prompt="test")
+            active = store.get_snapshot(revision=initial["revision"])
+            self.assertNotEqual(initial["revision"], active["revision"])
+            self.assertEqual(active["active_calls"][0]["call_id"], call_id)
+            with (
+                mock.patch.object(store, "_read_records_locked", side_effect=AssertionError("read on unchanged")),
+                mock.patch("codex_mcp.telemetry.time.monotonic", return_value=time.monotonic() + 10),
+            ):
+                self.assertEqual(store.get_snapshot(revision=active["revision"]),
+                                 {"unchanged": True, "revision": active["revision"]})
+            store.record_step(call_id, "info", "progress")
+            changed = store.get_snapshot(revision=active["revision"])
+            self.assertNotEqual(changed["revision"], active["revision"])
+            store.finish_call(call_id, status="completed")
+            finished = store.get_snapshot(revision=changed["revision"])
+            self.assertNotEqual(finished["revision"], changed["revision"])
+            self.assertEqual(finished["active_calls"], [])
+            self.assertEqual(finished["stats"]["total_calls"], 1)
+
     def test_daily_trend_and_p95_use_all_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "telemetry.jsonl"
@@ -325,6 +402,15 @@ class TestTelemetryStore(unittest.TestCase):
 
 
 class TestAppServerClient(unittest.TestCase):
+    def test_dashboard_poll_forwards_revision_and_skips_quota_when_unchanged(self) -> None:
+        initial = run_server._call_tool(self.client, "codex_get_telemetry", {"limit": 10})
+        with mock.patch.object(self.client, "get_cached_rate_limits") as quota:
+            unchanged = run_server._call_tool(
+                self.client, "codex_get_telemetry", {"limit": 10, "revision": initial["revision"]},
+            )
+        self.assertEqual(unchanged, {"unchanged": True, "revision": initial["revision"]})
+        quota.assert_not_called()
+
     def setUp(self) -> None:
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.client = codex_client.CodexAppServerClient(sys.executable)
@@ -1393,6 +1479,56 @@ class TestMcpFramingAndApps(unittest.TestCase):
         })
         self.assertEqual(len(result["text"]), 9000)
         self.assertEqual(len(result["diff_stat"]), 4001)
+
+    def test_telemetry_text_contains_only_compact_metadata(self) -> None:
+        data = {
+            "revision": "test", "active_calls": [{"prompt_preview": "a" * 10000}],
+            "history": [{"summary_preview": "b" * 10000}],
+            "stats": {"today_calls": 1, "total_calls": 2, "total_tokens": 3, "by_model": ["c" * 10000]},
+            "focus": {"session_key": "test-session"},
+        }
+        for tool in ("codex_get_telemetry", "codex_open_monitor", "codex_open_status"):
+            with self.subTest(tool=tool):
+                full = run_server._format_tool_output(tool, data)
+                self.assertLess(len(full.encode("utf-8")), 512)
+                self.assertEqual(json.loads(full.split("\n", 1)[1]), {
+                    "revision": "test", "active_calls_count": 1, "history_count": 1,
+                    "stats": {"today_calls": 1, "total_calls": 2, "total_tokens": 3},
+                    "focus": {"session_key": "test-session"},
+                })
+                unchanged = run_server._format_tool_output(tool, dict(data, unchanged=True))
+                self.assertLess(len(unchanged.encode("utf-8")), 512)
+                self.assertEqual(unchanged, '[Model Hub | Unchanged]\n{"unchanged":true,"revision":"test"}')
+
+    def test_structured_telemetry_trims_fields_then_drops_oldest_rows(self) -> None:
+        def size(value):
+            return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+        budget = run_server.MAX_STRUCTURED_BYTES
+        row = {
+            "changed_files": [{"path": "\u5b57" * 10000, "status": "M"}] * 50,
+            "changed_files_total": 60, "steps": [{"label": "step"}] * 8,
+            "diff_stat": "d" * 600, "summary_preview": "s" * 600, "prompt_preview": "p" * 500,
+        }
+        stage_one = run_server._bound_structured_content({"history": [row]})
+        self.assertLessEqual(size(stage_one), budget)
+        projected = stage_one["history"][0]
+        self.assertEqual(len(projected["changed_files"]), 10)
+        self.assertEqual(projected["changed_files_total"], 60)
+        self.assertEqual(len(projected["steps"]), 3)
+        self.assertNotIn("diff_stat", projected)
+        self.assertEqual(len(projected["summary_preview"]), 200)
+        self.assertEqual(len(projected["prompt_preview"]), 200)
+        rows = [dict(row, call_id=i, extra="\u5b57" * 80000) for i in range(4)]
+        bounded = run_server._bound_structured_content({"history": rows})
+        self.assertLessEqual(size(bounded), budget)
+        self.assertTrue(bounded["history_truncated"])
+        self.assertEqual([item["call_id"] for item in bounded["history"]], [0, 1])
+        self.assertNotIn("changed_files", bounded["history"][0])
+        self.assertNotIn("steps", bounded["history"][0])
+        self.assertEqual(len(row["changed_files"]), 50)
+        self.assertLessEqual(size(run_server._bound_structured_content({"history": [], "extra": "x" * budget})),
+                             budget)
 
     def test_progress_notifications_are_throttled_and_stop_before_response(self) -> None:
         messages = []

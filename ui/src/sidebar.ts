@@ -158,6 +158,7 @@ let hostBinding = "";
 let hasFocusSignal = false;
 
 let pollTimer: number | null = null;
+let windowFocused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
 let lastRenderSig = "";
 let latestSessions: SessionGroup[] = [];
 let lastMenuRenderSig = "";
@@ -888,8 +889,8 @@ function renderState(force = false): void {
   }
 
   if (filesEl) {
-    if (!isRunning && rec.changed_files?.length) {
-      filesEl.innerHTML = `<div class="sb-files"><span class="sb-files-title">${escapeHtml(t("sidebarFilesLabel"))}</span>${renderFileChips(rec.changed_files)}</div>`;
+    if (!isRunning && (rec.changed_files?.length || rec.changed_files_total)) {
+      filesEl.innerHTML = `<div class="sb-files"><span class="sb-files-title">${escapeHtml(t("sidebarFilesLabel"))}</span>${renderFileChips(rec.changed_files, rec.changed_files_total)}</div>`;
     } else if (!isRunning && session.turns.length > 1 && session.allChangedFiles.length) {
       filesEl.innerHTML = `<div class="sb-files"><span class="sb-files-title">${escapeHtml(t("sbSessionFilesLabel", { n: session.allChangedFiles.length }))}</span>${renderFileChips(session.allChangedFiles)}</div>`;
     } else {
@@ -1068,13 +1069,17 @@ window.addEventListener("resize", () => {
   hideSessionMenu();
 });
 
-function scheduleNextPoll(): void {
+function clearPollTimer(): void {
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
     pollTimer = null;
   }
-  if (document.hidden) return;
-  const intervalMs = (snapshot?.active_calls?.length || 0) > 0 ? 1000 : 3500;
+}
+
+function scheduleNextPoll(): void {
+  clearPollTimer();
+  if (document.hidden || !windowFocused) return;
+  const intervalMs = (snapshot?.active_calls?.length || 0) > 0 ? 1000 : 8000;
   pollTimer = window.setTimeout(() => {
     void fetchTelemetry();
   }, intervalMs);
@@ -1125,6 +1130,7 @@ sessionListEl.addEventListener("click", (event) => {
 });
 
 async function fetchTelemetry() {
+  clearPollTimer();
   const generation = ++pollGeneration;
   if (document.hidden) return;
   try {
@@ -1210,18 +1216,27 @@ root.addEventListener("click", async (event) => {
 onLangChange(() => mountShell());
 
 window.setInterval(() => {
-  if (document.hidden || liveStartMono === null) return;
+  if (document.hidden || !windowFocused || liveStartMono === null) return;
   const clock = document.getElementById("sb-elapsed");
   if (clock) clock.textContent = formatDuration(performance.now() - liveStartMono);
 }, 250);
 
+window.addEventListener("blur", () => {
+  windowFocused = false;
+  clearPollTimer();
+});
+
+window.addEventListener("focus", () => {
+  windowFocused = true;
+  if (!document.hidden) void fetchTelemetry();
+});
+
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
-    void fetchTelemetry();
+    if (windowFocused) void fetchTelemetry();
     void fetchQuota(false);
-  } else if (pollTimer !== null) {
-    window.clearTimeout(pollTimer);
-    pollTimer = null;
+  } else {
+    clearPollTimer();
   }
 });
 

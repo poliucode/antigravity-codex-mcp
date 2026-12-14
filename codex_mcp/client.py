@@ -1736,7 +1736,7 @@ class CodexAppServerClient:
             return {"action": "update", **self.settings.update(values or {})}
         raise ValueError("action must be one of: 'get', 'update'.")
 
-    def get_telemetry(self, limit: int = 50) -> dict[str, Any]:
+    def get_telemetry(self, limit: int = 50, revision: str | None = None) -> dict[str, Any]:
         configured = self._configured_model_defaults(read_codex_defaults())
         exe_path: str | None = None
         try:
@@ -1745,6 +1745,7 @@ class CodexAppServerClient:
             exe_path = None
         snap = self.telemetry.get_snapshot(
             limit=limit,
+            revision=revision,
             defaults={
                 "default_model": configured["configured_default_model"],
                 "default_reasoning_effort": configured["configured_default_reasoning_effort"],
@@ -1755,6 +1756,8 @@ class CodexAppServerClient:
                 "codex_exe": exe_path,
             },
         )
+        if snap.get("unchanged"):
+            return snap
         cached_quota = self.get_cached_rate_limits()
         if cached_quota is not None:
             snap["quota"] = cached_quota
