@@ -41,6 +41,16 @@ SETTING_DEFINITIONS: list[dict[str, Any]] = [
         "desc_en": "Force a live quota refresh whenever opening the dashboard instead of showing cached values.",
     },
     {
+        "key": "slim_codex_runtime",
+        "type": "bool",
+        "default": True,
+        "group": "session",
+        "label_zh": "精简 Codex 子代理运行环境",
+        "label_en": "Use Slim Codex Subagent Runtime",
+        "desc_zh": "对子代理停用桌面端 MCP 服务器、插件和记忆，并降低输出详细程度以加快执行。无需修改 config.toml。",
+        "desc_en": "Disable desktop MCP servers, plugins, and memories and use low verbosity for faster subagent execution without editing config.toml.",
+    },
+    {
         "key": "ephemeral_threads",
         "type": "bool",
         "default": True,

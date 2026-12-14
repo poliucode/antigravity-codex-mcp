@@ -18,6 +18,10 @@ test("a single debug target writes only its standalone bundle", (t) => {
   assert.match(html, /<title>Codex Status<\/title>/);
   assert.match(html, /function render[A-Za-z]+\(/);
   assert.match(html, /\.ui-switch/);
+  for (const id of ["sb-session-select", "sb-live-jump", "sb-step-tip"]) {
+    assert.ok(html.includes(`#${id}`), id);
+  }
+  assert.match(html, /\.event-label\s*\{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/);
   assert.match(html, /\.session-view\s+\[hidden\]/);
   assert.doesNotMatch(html, /!selectedSessionId\s*&&\s*sessions\.length\s*===\s*1/);
 });

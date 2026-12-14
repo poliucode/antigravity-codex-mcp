@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 import json
+import logging
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -22,7 +23,7 @@ from typing import Any
 import uuid
 
 from codex_mcp.__version__ import __version__
-from codex_mcp.discovery import find_codex_exe, read_codex_defaults
+from codex_mcp.discovery import _MCP_SERVER_NAME_RE, find_codex_exe, read_codex_defaults
 from codex_mcp.git_audit import compute_git_delta, get_git_status_map, _git_root
 from codex_mcp.providers import ProviderManager, command_kind
 from codex_mcp.settings import SettingsStore
@@ -154,7 +155,10 @@ class CodexAppServerClient:
         self._explicit_exe = codex_exe
         self._resolved_exe: str | None = None
         self._proc: subprocess.Popen[str] | None = None
-        self._lifecycle_lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
+        self._started_slim_runtime: bool | None = None
+        self._requested_slim_runtime: bool | None = None
+        self._active_app_calls = 0
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._next_id = 1
@@ -430,13 +434,43 @@ class CodexAppServerClient:
             with self._state_lock:
                 self._pending.pop(req_id, None)
 
+    def _build_app_server_command(self, slim: bool) -> list[str]:
+        command = [self.codex_exe, "app-server"]
+        if slim:
+            command.extend([
+                "-c", "model_verbosity=low",
+                "-c", "memories.generate_memories=false",
+                "-c", "memories.use_memories=false",
+                "--disable", "memories",
+                "--disable", "plugins",
+            ])
+            for name in read_codex_defaults().get("mcp_server_names", []):
+                if isinstance(name, str) and _MCP_SERVER_NAME_RE.fullmatch(name):
+                    command.extend(["-c", f"mcp_servers.{name}.enabled=false"])
+        return [*command, "--stdio"]
+
     def ensure_started(self) -> None:
         with self._lifecycle_lock:
+            desired_slim = self.settings.get_bool("slim_codex_runtime", True)
             if self._proc is not None and self._proc.poll() is None:
-                return
-            self._start_locked()
+                with self._state_lock:
+                    busy = self._active_app_calls or self._pending
+                # A successful compatibility fallback stays up until the setting changes.
+                if desired_slim == self._requested_slim_runtime or busy:
+                    return
+                self._terminate_proc_locked(graceful=True)
+            try:
+                self._start_locked(desired_slim)
+            except (RuntimeError, OSError):
+                if not desired_slim:
+                    raise
+                logging.getLogger(__name__).warning(
+                    "Slim Codex app-server startup failed; retrying with standard options."
+                )
+                self._start_locked(False)
+            self._requested_slim_runtime = desired_slim
 
-    def _start_locked(self) -> None:
+    def _start_locked(self, slim: bool) -> None:
         self._terminate_proc_locked()
         with self._state_lock:
             self._clear_threads_locked()
@@ -444,11 +478,11 @@ class CodexAppServerClient:
             self._stderr_tail = deque(maxlen=60)
         self._user_agent = None
         self._account = {}
-        exe = self.codex_exe
+        command = self._build_app_server_command(slim)
         env = self._build_env()
         try:
             proc = subprocess.Popen(
-                [exe, "app-server", "--stdio"],
+                command,
                 cwd=str(Path.home()),
                 env=env,
                 stdin=subprocess.PIPE,
@@ -482,18 +516,26 @@ class CodexAppServerClient:
                     "Codex app-server did not report an active ChatGPT login. Run `codex login` first."
                 )
             self._account = account
+            self._started_slim_runtime = slim
         except Exception as exc:
             self._terminate_proc_locked()
             message = str(exc).partition("\nCodex app-server stderr:\n")[0]
             raise self._app_server_error(message) from exc
 
-    def _terminate_proc_locked(self) -> None:
+    def _terminate_proc_locked(self, *, graceful: bool = False) -> None:
+        self._started_slim_runtime = self._requested_slim_runtime = None
         with self._state_lock:
             proc = self._proc
             self._proc = None
         if proc is None:
             return
         try:
+            if graceful and proc.poll() is None and proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                    proc.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=5)
@@ -885,24 +927,30 @@ class CodexAppServerClient:
 
         if cancel_check is not None and cancel_check():
             raise _JobCancelledError
-        self.ensure_started()
-        t0 = time.monotonic()
-        if cancel_check is not None and cancel_check():
-            raise _JobCancelledError
-        tid, meta = self._start_or_resume_thread(
-            cwd=cwd,
-            sandbox=sandbox,
-            model=model,
-            reasoning_effort=reasoning_effort,
-            thread_id=thread_id,
-            session_key=session_key,
-        )
-
-        with self._thread_turn_lock(tid if not thread_id else None):
-            return self._run_turn(
-                tid, meta, prompt, cwd, sandbox, model, reasoning_effort, timeout_sec, t0, progress_cb, milestone_cb,
-                thread_id=thread_id, cancel_check=cancel_check,
+        with self._lifecycle_lock:
+            self.ensure_started()
+            self._active_app_calls += 1
+        try:
+            t0 = time.monotonic()
+            if cancel_check is not None and cancel_check():
+                raise _JobCancelledError
+            tid, meta = self._start_or_resume_thread(
+                cwd=cwd,
+                sandbox=sandbox,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                thread_id=thread_id,
+                session_key=session_key,
             )
+
+            with self._thread_turn_lock(tid if not thread_id else None):
+                return self._run_turn(
+                    tid, meta, prompt, cwd, sandbox, model, reasoning_effort, timeout_sec, t0, progress_cb, milestone_cb,
+                    thread_id=thread_id, cancel_check=cancel_check,
+                )
+        finally:
+            with self._lifecycle_lock:
+                self._active_app_calls -= 1
 
     def _run_turn(
         self,
@@ -1016,22 +1064,47 @@ class CodexAppServerClient:
                     if not kind:
                         continue
                     completed = method == "item/completed"
+                    item_type = kind
                     if kind == "commandExecution":
                         kind = command_kind(item.get("command"))
                     item_label = _ITEM_LABELS.get(kind, kind)
-                    label = f"{'Completed' if completed else 'Started'} {item_label}"
-                    if completed and kind == "agentMessage":
+                    progress_label = f"{'Completed' if completed else 'Started'} {item_label}"
+                    label = progress_label
+                    detail = None
+                    if item_type == "agentMessage":
                         text = item.get("text") or ""
                         if text:
-                            all_messages.append(text)
-                            if item.get("phase") == "final_answer":
-                                final_messages.append(text)
-                            label = text[:200]
-                    last_step = label[:120]
+                            label = text.splitlines()[0].strip() or progress_label
+                            detail = text
+                            if completed:
+                                all_messages.append(text)
+                                if item.get("phase") == "final_answer":
+                                    final_messages.append(text)
+                                progress_label = label
+                    elif item_type == "commandExecution" and item.get("command"):
+                        label = "$ " + item["command"]
+                        detail = label
+                    elif item_type == "reasoning":
+                        parts = []
+                        for field in ("summary", "content"):
+                            value = item.get(field)
+                            if isinstance(value, str):
+                                parts.append(value)
+                            elif isinstance(value, list):
+                                parts.extend(part for part in value if isinstance(part, str))
+                        detail = "\n".join(parts) or None
+                    elif item_type == "fileChange":
+                        detail = "\n".join(
+                            change["path"] for change in item.get("changes") or []
+                            if isinstance(change.get("path"), str)
+                        ) or None
+                    if detail and item.get("status"):
+                        detail = f"{item['status']}\n{detail}"
+                    last_step = progress_label[:120]
                     if progress_cb:
-                        progress_cb(tid, turn_id, effective_model, effective_effort, "inProgress", label)
+                        progress_cb(tid, turn_id, effective_model, effective_effort, "inProgress", progress_label[:200])
                     if milestone_cb:
-                        milestone_cb(kind, label, "end" if completed else "start", item.get("id"))
+                        milestone_cb(kind, label, "end" if completed else "start", item.get("id"), detail)
                 elif method == "turn/completed":
                     turn = params.get("turn") or {}
                     if turn_id and turn.get("id") and turn.get("id") != turn_id:
@@ -1320,15 +1393,18 @@ class CodexAppServerClient:
                         # A failed notification must not abort the turn.
                         continue
 
-        def on_milestone(kind: str, label: str, event="end", step_id=None) -> None:
+        def on_milestone(kind: str, label: str, event="end", step_id=None, detail=None) -> None:
             with self._state_lock:
                 if job["status"] != "running":
                     return
-                steps = job["steps"]
-                steps.append({"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "kind": kind, "label": label})
-                del steps[:-12]
-            self.telemetry.action(call_id, kind, event, step_id)
-            self.telemetry.record_step(call_id, kind, label)
+                self.telemetry.action(call_id, kind, event, step_id)
+                step = self.telemetry.record_step(
+                    call_id, kind=kind, label=label, state="running" if event == "start" else "done", detail=detail,
+                )
+                if step:
+                    steps = job["steps"]
+                    steps.append(step)
+                    del steps[:-12]
             if milestone_cb:
                 milestone_cb(kind, label)
 

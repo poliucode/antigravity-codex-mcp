@@ -40,10 +40,10 @@ async function buildSingleHtml(entryFile, title, outFile) {
     target: ["es2022"],
   });
 
-  const jsCode = res.outputFiles[0].text.replaceAll("</script>", "<\\/script>");
+  const jsCode = res.outputFiles[0].text.replaceAll("\r\n", "\n").replaceAll("</script>", "<\\/script>");
   const sheets = entryFile === "card.ts" ? [] : [entryFile === "sidebar.ts" ? "session.css" : "monitor.css", "controls.css"];
   const styles = sheets
-    .map(name => `<style>${fs.readFileSync(path.join(__dirname, "src", name), "utf8")}</style>`)
+    .map(name => `<style>${fs.readFileSync(path.join(__dirname, "src", name), "utf8").replaceAll("\r\n", "\n")}</style>`)
     .join("\n");
   const html = `<!doctype html>
 <html lang="en">

@@ -18,6 +18,7 @@ _WINDOWS_APPX_RE = re.compile(
     r"([A-Za-z]:[\\/]+Program Files[\\/]+WindowsApps[\\/]+OpenAI\.Codex_[^\\/\"']+)",
     re.IGNORECASE,
 )
+_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _VERSION_RE = re.compile(r"(\d+(?:\.\d+)+)")
 
 
@@ -64,6 +65,18 @@ def _extract_windowsapps_root_from_config(config_path: Path) -> str | None:
     return os.path.normpath(match.group(1))
 
 
+def _resolve_codex_home() -> Path:
+    home = Path.home() / ".codex"
+    if sys.platform == "win32" and not (home / "config.toml").is_file():
+        drive = os.environ.get("HOMEDRIVE")
+        path = os.environ.get("HOMEPATH")
+        if drive and path:
+            fallback = Path(drive + path) / ".codex"
+            if (fallback / "config.toml").is_file():
+                return fallback
+    return home
+
+
 def find_codex_exe(
     explicit_path: str | None = None,
     *,
@@ -81,7 +94,8 @@ def find_codex_exe(
         candidates.append(env_bin)
 
     if sys.platform == "win32":
-        cfg_file = config_path or (Path.home() / ".codex" / "config.toml")
+        codex_home = _resolve_codex_home()
+        cfg_file = config_path or (codex_home / "config.toml")
         cfg_root = _extract_windowsapps_root_from_config(cfg_file)
         if cfg_root:
             candidates.append(str(Path(cfg_root) / "app" / "resources" / "codex.exe"))
@@ -92,7 +106,7 @@ def find_codex_exe(
 
         glob_hits = glob.glob(r"C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe")
         candidates.extend(sorted(glob_hits, key=_parse_version_tuple, reverse=True))
-        candidates.append(str(Path.home() / ".codex" / ".sandbox-bin" / "codex.exe"))
+        candidates.append(str(codex_home / ".sandbox-bin" / "codex.exe"))
 
     which_bin = shutil.which("codex")
     if which_bin:
@@ -117,7 +131,7 @@ def find_codex_exe(
 
 def read_codex_defaults(codex_home: Path | None = None) -> dict[str, Any]:
     """Read default model, reasoning effort, and cached model metadata from ~/.codex."""
-    base = codex_home or (Path.home() / ".codex")
+    base = codex_home or _resolve_codex_home()
     config_path = base / "config.toml"
     cache_path = base / "models_cache.json"
 
@@ -126,6 +140,7 @@ def read_codex_defaults(codex_home: Path | None = None) -> dict[str, Any]:
         "default_reasoning_effort": None,
         "service_tier": None,
         "cached_models": {},
+        "mcp_server_names": [],
     }
 
     if config_path.is_file():
@@ -134,7 +149,13 @@ def read_codex_defaults(codex_home: Path | None = None) -> dict[str, Any]:
             defaults["default_model"] = parsed.get("model")
             defaults["default_reasoning_effort"] = parsed.get("model_reasoning_effort")
             defaults["service_tier"] = parsed.get("service_tier")
-        except (OSError, tomllib.TOMLDecodeError):
+            servers = parsed.get("mcp_servers")
+            if isinstance(servers, dict):
+                defaults["mcp_server_names"] = sorted(
+                    name for name, server in servers.items()
+                    if isinstance(server, dict) and _MCP_SERVER_NAME_RE.fullmatch(name)
+                )
+        except (OSError, ValueError):
             pass
 
     if cache_path.is_file():

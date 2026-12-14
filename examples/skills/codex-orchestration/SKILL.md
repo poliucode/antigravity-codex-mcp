@@ -11,8 +11,8 @@ description: Playbook for Antigravity Orchestrator (Planner & Executor) to auton
 
 首次派发或不确定可用模型时，先调用 `codex_list_models` 获取本机最新可用模型列表与默认配置，按任务复杂度选择 `model` 与 `reasoning_effort`：
 
-- **常规编码 / 单测 / 中等重构**：优先使用本机默认主力编码模型（如 `gpt-6.2-sol`）+ `medium`（简单清晰改动可用 `low`）。
-- **复杂架构 / 疑难 Bug / 跨模块重重构 / 深度评审**：显式指定更强模型或提升推理等级（如 `gpt-6.2-astra` 或 `gpt-6.2-sol` + `high` / `xhigh`）。
+- **简单查询 / 常规编码 / 单测 / 清晰改动**：优先使用本机默认主力模型（如 `gpt-6.2-sol`）+ `low`（一般复杂实现可用 `medium`），避免简单问题陷入冗长推理与冗余工具调用。
+- **复杂架构 / 疑难 Bug / 跨模块重重构 / 深度评审**：显式指定更强模型或提升推理等级（如 `gpt-6.2-astra` 或 `gpt-6.2-sol` + `medium` / `high` / `xhigh`）。
 - **第三方 / 中转模型源路由（如 DeepSeek、自定义中转站）**：若 `codex_list_models` 返回了已启用的 `<provider_id>/<model_id>` 模型（例如 `deepseek/deepseek-reasoner`、`deepseek/deepseek-chat`），不仅可在 **`codex_ask`** 中用于中文深度思考、只读看代码与架构评审（传入 `cwd` 即自动开放只读工作区检索工具），也可在支持 OpenAI Function Calling (`tools`) 时直接用于 **`codex_run_task` / `codex_start_task`** 读写修改工作区文件并运行验证命令（同样复用 `ext-*` `thread_id` 与 Git 审计）。
 - **严禁盲猜不存在的模型 ID**：必须使用 `codex_list_models` 返回列表中的 `id`（或省略以使用 `configured_default_model`）。
 
@@ -40,9 +40,10 @@ Codex 可以直接读取 `cwd` 下的代码文件，因此 `prompt` 应简洁结
 3. **结果审计与本地验收**：
    - 检查返回的 `changed_files` 与 `diff_stat`，确认没有越界修改。
    - 在本地运行计划指定的测试或编译命令验证结果。
-4. **会话复用与降噪（`ephemeral` + `session_key` / `thread_id`）**：
+4. **会话复用与降噪（`ephemeral` + `session_key` / `thread_id`）及侧栏绑定**：
    - MCP 默认启用临时会话（`ephemeral: True`），不会污染 Codex 客户端侧边栏「最近」列表；若确需持久化可设置 `CODEX_PERSIST_THREADS=1`。
    - 对同一文档分段阅读、同一模块返工或连续评审，**务必传入一致的 `session_key`（如 `"design-doc"`、`"auth-refactor"`）或直接复用上一次返回的 `thread_id`**，减少零散会话并吃满 Prompt Cache。
+   - 若用户已打开右侧 `Codex Status` 侧栏监控，在新对话首次委派时可顺带调用一次 `codex_open_status(session_key=..., project=...)`，让侧栏准确绑定当前对话所属会话或项目（避免宿主不传会话 ID 时仍停留在旧对话）。
    - **返工闭环（最多 2 轮）**：若本地测试/编译失败，将关键报错信息通过**同一个 `thread_id` 或 `session_key`** 发回 `codex_run_task` 要求 Codex 修复，无需从头开新会话；连续 2 轮仍未通过则交回 Planner 重新规划。
    - 完成后如需释放某项目全部活跃线程，可调用 `codex_manage_threads(action="close_project", project="<项目名>")`。
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
@@ -72,7 +72,7 @@ class TelemetryStore:
             "job_id": job_id,
             "tool": tool,
             "status": "running",
-            "timestamp": now_dt.isoformat(timespec="seconds"),
+            "timestamp": now_dt.isoformat(timespec="milliseconds"),
             "started_mono": now_mono,
             "last_activity_mono": now_mono,
             "provider": provider or "codex",
@@ -118,20 +118,35 @@ class TelemetryStore:
             entry["seq"] = entry.get("seq", 0) + 1
             entry["event"] = event
 
-    def record_step(self, call_id: str, kind: str, label: str) -> None:
+    def record_step(
+        self, call_id: str, kind: str = "info", label: str = "", *,
+        state: str = "done", ts: float | None = None, detail: str | None = None,
+    ) -> dict[str, Any] | None:
+        raw_label = label if self.include_content else kind
+        label = " ".join(raw_label.split())
+        if len(label) > 160:
+            label = label[:157].rstrip() + "..."
         if not self.include_content:
-            label = kind
+            detail = None
+        elif detail is None and (len(raw_label) > 160 or len(raw_label.splitlines()) > 1
+                                 or raw_label.endswith(("\n", "\r"))):
+            detail = raw_label
+        timestamp = datetime.now().astimezone() if ts is None else datetime.fromtimestamp(ts, timezone.utc)
+        step = {"ts": timestamp.isoformat(timespec="seconds"),
+                "kind": kind, "label": label, "state": state}
+        if detail is not None:
+            step["detail"] = detail.strip()[:1200]
         with self._lock:
             entry = self._active.get(call_id)
             if entry is None:
                 return
             entry["last_activity_mono"] = time.monotonic()
             steps = entry["steps"]
-            steps.append(
-                {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "kind": kind, "label": label, "event": entry.get("event"), "seq": entry.get("seq")}
-            )
+            step.update(event=entry.get("event"), seq=entry.get("seq"))
+            steps.append(step)
             del steps[:-12]
             entry["progress_note"] = label
+            return dict(step)
 
     def finish_call(
         self,

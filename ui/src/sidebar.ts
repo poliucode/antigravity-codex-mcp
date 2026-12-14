@@ -133,6 +133,9 @@ interface SessionGroup {
 }
 
 interface FocusHint {
+  call_id?: string | null;
+  session_id?: string | null;
+  workspace_id?: string | null;
   thread_id?: string | null;
   session_key?: string | null;
   project?: string | null;
@@ -154,10 +157,13 @@ let currentThreadId = "";
 let selectedSessionId = "";
 let selectedTurnCallId: string | null = null;
 let lastFocusedTopCallId = "";
+let lastGlobalTopCallId = "";
+let manualLockSessionId = "";
+let projectFocus: FocusHint | null = null;
+let trackedSessionFocus: FocusHint | null = null;
 
 let pendingFocusHint: FocusHint | null = null;
 let pollGeneration = 0;
-let scope: { workspace_id: string; session_key: string } | null = null;
 let boundRow: TelemetryRecord | null = null;
 let disconnected = false;
 let routeGeneration = 0;
@@ -166,6 +172,7 @@ let hasFocusSignal = false;
 
 let pollTimer: number | null = null;
 let lastRenderSig = "";
+let lastSessionOptions = "";
 
 function shortSourceTag(rec: TelemetryRecord): string {
   if (rec.provider_kind === "deepseek" || rec.provider === "deepseek") return "DS";
@@ -208,7 +215,7 @@ function buildSessionGroups(snap: TelemetrySnapshot): SessionGroup[] {
 
   for (const item of combined) {
     const { rec, activeRank, orderIdx } = item;
-    const groupId = resolveLogicalSessionId(rec, threadToSessionMap);
+    const groupId = rec.session_id ? `session:${rec.session_id}` : resolveLogicalSessionId(rec, threadToSessionMap);
 
     let bucket = groupMap.get(groupId);
     if (!bucket) {
@@ -288,45 +295,103 @@ function buildSessionGroups(snap: TelemetrySnapshot): SessionGroup[] {
   return groups;
 }
 
-function matchFocusSession(sessions: SessionGroup[], hint: FocusHint | null): SessionGroup | undefined {
-  if (!hint || !sessions.length) return undefined;
-  const tid = (hint.thread_id || "").trim();
-  const sk = (hint.session_key || "").trim();
-  const proj = (hint.project || "").trim();
-  if (!tid && !sk && !proj) return undefined;
-  return sessions.find(
-    (s) =>
-      (!proj || s.project.toLowerCase() === proj.toLowerCase()) &&
-      (!tid || s.turns.some((x) => x.thread_id === tid)) &&
-      (!sk || s.sessionKey === sk),
+function newestCall(sessions: SessionGroup[], matches = (_: SidebarTurn) => true) {
+  let newest: { session: SessionGroup; turn: SidebarTurn } | undefined;
+  let newestTime = -Infinity;
+  for (const session of sessions) {
+    for (const turn of [...session.turns].reverse()) {
+      const start = Date.parse(turn.timestamp) || 0;
+      if (start > newestTime && matches(turn)) {
+        newest = { session, turn };
+        newestTime = start;
+      }
+    }
+  }
+  return newest;
+}
+
+function matchFocus(sessions: SessionGroup[], hint: FocusHint) {
+  const project = hint.project?.toLowerCase();
+  return newestCall(sessions.filter((session) => !hint.session_id ||
+    session.id === hint.session_id || session.turns.some((turn) => turn.session_id === hint.session_id)), (turn) =>
+    (!hint.call_id || turn.call_id === hint.call_id) &&
+    (!hint.thread_id || turn.thread_id === hint.thread_id) &&
+    (!hint.session_key || turn.session_key === hint.session_key) &&
+    (!hint.workspace_id || turn.workspace_id === hint.workspace_id) &&
+    (!project || resolveRecordProject(turn).toLowerCase() === project),
   );
 }
 
-function resolveViewSelection(sessions: SessionGroup[]) {
-  if (pendingFocusHint) {
-    const match = matchFocusSession(sessions, pendingFocusHint);
-    if (!match) return null;
-    pendingFocusHint = null;
-    selectedSessionId = match.id;
-    selectedTurnCallId = null;
-  }
-  let session =
-    sessions.find((x) => x.id === selectedSessionId) ||
-    sessions.find((x) => x.turns.some((t) => t.call_id === lastFocusedTopCallId)) ||
-    sessions[0];
-  if (session && !session.isRunning && !hostBinding && sessions[0]?.isRunning) {
-    session = sessions[0];
-    selectedTurnCallId = null;
+function resolveViewSelection(sessions: SessionGroup[], globalTop: ReturnType<typeof newestCall>) {
+  const globalChanged = lastGlobalTopCallId !== (globalTop?.turn.call_id || "");
+  lastGlobalTopCallId = globalTop?.turn.call_id || "";
+  let session = sessions.find((x) => x.id === selectedSessionId);
+  let latest: SidebarTurn | undefined;
+  if (manualLockSessionId) {
+    session = sessions.find((x) => x.id === manualLockSessionId);
+  } else if (projectFocus || trackedSessionFocus) {
+    const match = matchFocus(sessions, (projectFocus || trackedSessionFocus)!);
+    session = match?.session;
+    latest = match?.turn;
+  } else if (pendingFocusHint) {
+    const match = matchFocus(sessions, pendingFocusHint);
+    if (match) {
+      pendingFocusHint = null;
+      session = match.session;
+      latest = match.turn;
+    } else if (!session || globalChanged) {
+      session = globalTop?.session;
+      latest = globalTop?.turn;
+    }
+  } else if (!session || globalChanged) {
+    session = globalTop?.session;
+    latest = globalTop?.turn;
   }
   if (!session) return null;
-  selectedSessionId = session.id;
-  if (lastFocusedTopCallId !== session.latest.call_id) {
+  latest ??= (!manualLockSessionId && session.turns.find((turn) => turn.call_id === lastFocusedTopCallId)) ||
+    session.latest;
+  if (selectedSessionId !== session.id || lastFocusedTopCallId !== latest.call_id) {
     selectedTurnCallId = null;
-    lastFocusedTopCallId = session.latest.call_id;
+    lastFocusedTopCallId = latest.call_id;
   }
-  const idx = session.turns.findIndex((t) => t.call_id === selectedTurnCallId);
-  const turnIdx = idx < 0 ? session.turns.length - 1 : idx;
-  return { session, turn: session.turns[turnIdx] };
+  selectedSessionId = session.id;
+  return { session, turn: session.turns.find((turn) => turn.call_id === selectedTurnCallId) || latest };
+}
+
+function sessionName(session: SessionGroup) {
+  return [session.project, session.sessionKey].filter(Boolean).join(" / ") ||
+    session.threadId || session.id;
+}
+
+function renderSessionBar(sessions: SessionGroup[], globalTop: ReturnType<typeof newestCall>) {
+  const select = document.getElementById("sb-session-select") as HTMLSelectElement;
+  const jump = document.getElementById("sb-live-jump") as HTMLButtonElement;
+  let options = `<option value="auto">${tr("自动跟随最新", "Auto-follow latest")}</option>`;
+  for (const active of [true, false]) {
+    const group = sessions.filter((session) => session.isRunning === active);
+    if (!group.length) continue;
+    options += `<optgroup label="${active ? tr("进行中", "Active") : tr("最近", "Recent")}">${group.map((session) => {
+      const state = active ? "●" : session.latest.status === "completed" ? "✓" :
+        session.latest.status === "cancelled" ? "–" : "×";
+      return `<option value="${escapeHtml(session.id)}">${escapeHtml(
+        `${state} ${sessionName(session)} · ${session.latest.model || "default"}`,
+      )}</option>`;
+    }).join("")}</optgroup>`;
+  }
+  const locked = sessions.find((x) => x.id === manualLockSessionId);
+  if (manualLockSessionId && !locked) {
+    options += `<option value="${escapeHtml(manualLockSessionId)}">${tr("已锁定的会话", "Locked session")}</option>`;
+  }
+  if (options !== lastSessionOptions) {
+    select.innerHTML = options;
+    lastSessionOptions = options;
+  }
+  select.value = manualLockSessionId || "auto";
+  jump.hidden = !manualLockSessionId || !(
+    sessions.some((x) => x.id !== manualLockSessionId && x.isRunning) ||
+    (globalTop && globalTop.session.id !== manualLockSessionId &&
+      (!locked || Date.parse(globalTop.turn.timestamp) >= Date.parse(locked.latest.timestamp)))
+  );
 }
 
 async function quickModel(row: TelemetryRecord) {
@@ -380,8 +445,13 @@ async function quickModel(row: TelemetryRecord) {
 function mountShell(): void {
   orb?.destroy();
   orb = null;
-  lastRenderSig = "";
+  lastRenderSig = lastSessionOptions = "";
+  hideStepTip();
   root.innerHTML = `
+    <div id="sb-session-bar">
+      <select id="sb-session-select" aria-label="${tr("会话", "Session")}"></select>
+      <button type="button" id="sb-live-jump" hidden>${tr("回到最新会话", "Jump to live")}</button>
+    </div>
     <section class="session-view sb-card" id="sb-card">
       <div class="sb-head">
         <span class="sb-head-title">${tr("当前会话", "Current chat")}</span>
@@ -424,9 +494,14 @@ function mountShell(): void {
 }
 
 function renderState(force = false): void {
-  if (!snapshot) return;
+  if (!snapshot) {
+    renderSessionBar([], undefined);
+    return;
+  }
   const allSessions = buildSessionGroups(snapshot);
-  const resolved = resolveViewSelection(allSessions);
+  const globalTop = newestCall(allSessions);
+  renderSessionBar(allSessions, globalTop);
+  const resolved = resolveViewSelection(allSessions, globalTop);
 
   const session = resolved?.session || null;
   const rec = resolved?.turn || null;
@@ -453,8 +528,7 @@ function renderState(force = false): void {
           rec.progress_note,
           rec.summary_preview,
           rec.error,
-          rec.steps?.length || 0,
-          rec.steps?.[rec.steps.length - 1]?.label || "",
+          rec.steps,
           rec.changed_files?.length || 0,
           session.allChangedFiles.length,
           rec.tool_calls_count || 0,
@@ -500,7 +574,7 @@ function renderState(force = false): void {
   }
   const sessionLabel = document.getElementById("sb-session")!;
   sessionLabel.textContent = session
-    ? [session.project, session.sessionKey].filter(Boolean).join(" / ")
+    ? sessionName(session)
     : "";
   boundRow = rec;
   modelButton.hidden = !rec;
@@ -515,7 +589,11 @@ function renderState(force = false): void {
       turnStripEl.hidden = true;
       turnStripEl.innerHTML = "";
     }
-    if (stepsEl) stepsEl.innerHTML = "";
+    if (stepsEl) {
+      stepsEl.innerHTML = "";
+      delete stepsEl.dataset.markup;
+    }
+    refreshStepTip();
     if (summaryEl) summaryEl.innerHTML = "";
     if (filesEl) filesEl.innerHTML = "";
     if (errEl) errEl.innerHTML = "";
@@ -579,7 +657,7 @@ function renderState(force = false): void {
 
   if (stepsEl) {
     const shown = steps.slice(-6);
-    stepsEl.innerHTML = shown.length
+    const markup = shown.length
       ? `<h3 class="section-label">${ICONS.chart}${tr("执行过程", "Activity")}<span class="count">${steps.length}</span></h3>
         <ol class="timeline">${shown.map((step, i) => {
           const last = i === shown.length - 1;
@@ -588,12 +666,19 @@ function renderState(force = false): void {
           const icon = active ? stepKindIcon(step.kind) : stopped ? ICONS.history : ICONS.check;
           return `<li class="event ${active ? "live" : stopped ? "stopped" : ""}">
             <span class="node">${icon}</span>
-            <span class="event-label">${escapeHtml(step.label)}</span>
+            <span class="event-label" data-step-tip="${escapeHtml(step.detail || step.label)}"
+              data-step-key="${escapeHtml(JSON.stringify([rec.call_id, step.ts, step.kind, step.label]))}">${escapeHtml(step.label)}</span>
             <time>${escapeHtml(formatClockTime(step.ts))}</time>
           </li>`;
         }).join("")}</ol>`
       : "";
+    if (stepsEl.dataset.markup !== markup) {
+      stepsEl.innerHTML = markup;
+      stepsEl.dataset.markup = markup;
+    }
   }
+
+  refreshStepTip();
 
   if (summaryEl) {
     summaryEl.innerHTML =
@@ -636,6 +721,105 @@ function renderState(force = false): void {
   }
 }
 
+const stepTip = document.createElement("div");
+stepTip.id = "sb-step-tip";
+stepTip.innerHTML = `<button type="button" class="btn btn-subtle">${ICONS.copy}<span></span></button><div id="sb-step-tip-text"></div>`;
+document.body.append(stepTip);
+const stepTipText = stepTip.querySelector<HTMLDivElement>("#sb-step-tip-text")!;
+const stepTipCopy = stepTip.querySelector<HTMLButtonElement>("button")!;
+const stepAnchorSelector = "#sb-session, .event-label";
+let tipAnchor: HTMLElement | null = null;
+let tipOpenTimer = 0;
+let tipCloseTimer = 0;
+
+function stepTipDetail(anchor: HTMLElement) {
+  const label = anchor.textContent?.trim() || "";
+  const detail = anchor.dataset.stepTip?.trim() || label;
+  return detail !== label || anchor.scrollWidth > anchor.clientWidth ? detail : "";
+}
+
+function hideStepTip() {
+  window.clearTimeout(tipOpenTimer);
+  window.clearTimeout(tipCloseTimer);
+  tipAnchor = null;
+  stepTip.removeAttribute("data-open");
+}
+
+function positionStepTip(anchor: HTMLElement) {
+  const rect = anchor.getBoundingClientRect();
+  const width = stepTip.offsetWidth;
+  const height = stepTip.offsetHeight;
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+  const below = rect.bottom + 6;
+  const top = below + height <= window.innerHeight - 12 ? below : rect.top - height - 6;
+  stepTip.style.left = `${left}px`;
+  stepTip.style.top = `${Math.max(12, Math.min(top, window.innerHeight - height - 12))}px`;
+}
+
+function refreshStepTip() {
+  if (!tipAnchor) return;
+  if (!tipAnchor.isConnected) {
+    const old = tipAnchor;
+    tipAnchor = Array.from(root.querySelectorAll<HTMLElement>(stepAnchorSelector))
+      .find((anchor) => anchor.id === old.id && anchor.dataset.stepKey === old.dataset.stepKey) || null;
+  }
+  if (!tipAnchor || !stepTipDetail(tipAnchor)) {
+    hideStepTip();
+  } else if (stepTip.hasAttribute("data-open")) {
+    const detail = stepTipDetail(tipAnchor);
+    if (stepTipText.textContent !== detail) stepTipText.textContent = detail;
+    positionStepTip(tipAnchor);
+  }
+}
+
+function queueStepTipClose() {
+  window.clearTimeout(tipOpenTimer);
+  window.clearTimeout(tipCloseTimer);
+  tipCloseTimer = window.setTimeout(hideStepTip, 120);
+}
+
+root.addEventListener("mouseover", (event) => {
+  const anchor = event.target instanceof Element ? event.target.closest<HTMLElement>(stepAnchorSelector) : null;
+  if (!anchor || !stepTipDetail(anchor)) return;
+  window.clearTimeout(tipCloseTimer);
+  if (tipAnchor === anchor && stepTip.hasAttribute("data-open")) return;
+  hideStepTip();
+  tipAnchor = anchor;
+  tipOpenTimer = window.setTimeout(() => {
+    if (!tipAnchor) return;
+    const detail = stepTipDetail(tipAnchor);
+    if (!detail) return;
+    stepTipText.textContent = detail;
+    stepTipCopy.lastElementChild!.textContent = tr("复制", "Copy");
+    positionStepTip(tipAnchor);
+    stepTip.setAttribute("data-open", "");
+  }, 160);
+});
+
+root.addEventListener("mouseout", (event) => {
+  if (!tipAnchor || !(event.target instanceof Element)) return;
+  const anchor = event.target.closest(stepAnchorSelector);
+  if (!anchor || (anchor !== tipAnchor && anchor.isConnected)) return;
+  if (event.relatedTarget instanceof Node && anchor.contains(event.relatedTarget)) return;
+  // Replacing a timeline row during polling can generate a mouseout on the old row.
+  if (tipAnchor.matches(":hover")) return;
+  queueStepTipClose();
+});
+
+stepTip.addEventListener("mouseenter", () => window.clearTimeout(tipCloseTimer));
+stepTip.addEventListener("mouseleave", queueStepTipClose);
+stepTipCopy.addEventListener("click", async () => {
+  await copyWithFeedback(stepTipText.textContent || "", tr("详情", "Details"));
+  flashCopyButton(stepTipCopy);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideStepTip();
+});
+document.addEventListener("scroll", (event) => {
+  if (!(event.target instanceof Node) || !stepTip.contains(event.target)) hideStepTip();
+}, true);
+window.addEventListener("resize", hideStepTip);
+
 function scheduleNextPoll(): void {
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
@@ -648,32 +832,52 @@ function scheduleNextPoll(): void {
   }, intervalMs);
 }
 
-function focus(hint: FocusHint, workspace = "") {
-  ++pollGeneration;
-  selectedSessionId = lastFocusedTopCallId = "";
-  selectedTurnCallId = null;
-  pendingFocusHint = hint;
-  scope = workspace && hint?.session_key ? { workspace_id: workspace, session_key: hint.session_key } : null;
-  snapshot = { active_calls: [], history: [] } as unknown as TelemetrySnapshot;
-  renderState(true);
+function focus(hint: FocusHint) {
+  if (!manualLockSessionId) {
+    selectedSessionId = lastFocusedTopCallId = "";
+    selectedTurnCallId = null;
+    projectFocus = hint.project && !hint.call_id && !hint.session_id && !hint.thread_id && !hint.session_key ? hint : null;
+    trackedSessionFocus = hint.workspace_id || (hint.session_key && !hint.call_id) ? hint : null;
+    pendingFocusHint = projectFocus || trackedSessionFocus ? null : hint;
+    renderState(true);
+  }
   void fetchTelemetry();
 }
+
 function hostFocus(ctx: unknown) {
-  const data = ctx as { session_key?: string; workspace_id?: string };
-  if (typeof data?.session_key !== "string") return;
+  const data = ctx as { session_key?: string; workspace_id?: string } | null;
+  if (typeof data?.session_key !== "string" || !data.session_key.trim()) return;
   const key = JSON.stringify([data.workspace_id, data.session_key]);
   if (key === hostBinding) return;
   hasFocusSignal = true;
   hostBinding = key;
-  focus({ session_key: data.session_key }, data.workspace_id);
+  focus({ session_key: data.session_key, workspace_id: data.workspace_id });
 }
+
+function changeSession(value: string) {
+  manualLockSessionId = value === "auto" ? "" : value;
+  pendingFocusHint = projectFocus = trackedSessionFocus = null;
+  selectedSessionId = lastFocusedTopCallId = "";
+  selectedTurnCallId = null;
+  lastGlobalTopCallId = "";
+  hideStepTip();
+  renderState(true);
+}
+
+root.addEventListener("change", (event) => {
+  const target = event.target;
+  if (target instanceof HTMLSelectElement && target.id === "sb-session-select") {
+    changeSession(target.value);
+  }
+});
+
 async function fetchTelemetry() {
   const generation = ++pollGeneration;
   if (document.hidden) return;
   try {
     const res = await app.callServerTool({
       name: "codex_get_telemetry",
-      arguments: { sidebar: true, ...(snapshot?.revision ? { revision: snapshot.revision } : {}), ...scope },
+      arguments: { sidebar: true, ...(snapshot?.revision ? { revision: snapshot.revision } : {}) },
     });
     if (generation !== pollGeneration) return;
     const data = extractStructuredPayload<TelemetrySnapshot>(res);
@@ -695,6 +899,10 @@ async function fetchTelemetry() {
 root.addEventListener("click", async (event) => {
   const button = (event.target as HTMLElement).closest("button");
   if (!button) return;
+  if (button.id === "sb-live-jump") {
+    changeSession("auto");
+    return;
+  }
   if(button.id==="sb-model"&&boundRow){
     const panel=document.getElementById("sb-quick")!
     button.setAttribute("aria-expanded", String(!panel.childNodes.length));
@@ -767,9 +975,24 @@ app.ontoolinput = ({ arguments: rawArgs }) => {
 
 app.ontoolresult = (result) => {
   // Some hosts deliver only results. A late result must not override a chat switch.
-  const hint = extractStructuredPayload<TelemetrySnapshot>(result)?.focus;
-  if (hint && !hasFocusSignal) focus(hint);
-  else void fetchTelemetry();
+  const payload = extractStructuredPayload<FocusHint & { focus?: FocusHint }>(result);
+  const explicit = payload?.focus ?? payload;
+  const hint: FocusHint = {};
+  for (const key of ["call_id", "session_id", "thread_id", "project", "session_key"] as const) {
+    const value = explicit?.[key];
+    if (typeof value === "string" && value.trim() && (key !== "session_key" || payload?.focus)) {
+      hint[key] = value.trim();
+    }
+  }
+  if (Object.keys(hint).length && !hasFocusSignal && !manualLockSessionId && !projectFocus && !trackedSessionFocus) {
+    if (hint.project && Object.keys(hint).length === 1) {
+      focus(hint);
+      return;
+    }
+    pendingFocusHint = hint;
+    renderState();
+  }
+  void fetchTelemetry();
 };
 
 app.onhostcontextchanged = (ctx) => {

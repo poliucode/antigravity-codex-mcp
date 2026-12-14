@@ -3,6 +3,24 @@
 本文件记录 `antigravity-codex-mcp` 的所有重要版本变更。
 <!-- 请统一使用简体中文编写更新日志，GitHub Release 工作流会自动提取对应 `## [x.y.z]` 章节作为发布说明 -->
 
+## [4.0.1] - 2026-12-14
+
+### 优化与新增
+
+- **精简 Codex 子代理运行时提速（`codex_mcp/settings.py`、`codex_mcp/discovery.py`、`codex_mcp/client.py`）**：
+  - 新增 `slim_codex_runtime`（默认开启）设置：启动子代理 `codex app-server` 时通过 `-c` / `--disable` 参数按次关闭冗余桌面端 MCP 服务器、插件与记忆读写，并注入 `model_verbosity=low` 降低冗余输出；完全不修改用户桌面端 `~/.codex/config.toml`。
+  - 增加启动失败自动降级回退（重试标准 `--stdio` 命令），以及在空闲切换设置时自动平滑重启应用配置；在 Windows 下通过 `HOMEDRIVE` + `HOMEPATH` 兜底定位真实 `.codex/config.toml`。
+- **右侧 `Codex Status` 会话切换与精确追踪（`ui/src/sidebar.ts`、`ui/src/session.css`）**：
+  - 顶部新增紧凑会话切换栏（`#sb-session-select` 与 `回到最新会话` 快捷胶囊）：支持「自动跟随最新」与手动锁定特定会话，并修复短时已完成任务被漏跟及 `ontoolresult` 焦点抢占的问题；支持按 `project` 持续追踪当前项目最新进度，同时在规则/技能模板补充 `codex_open_status` 主动绑定引导。
+- **单行步骤省略与防闪烁悬浮详情卡（`codex_mcp/telemetry.py`、`codex_mcp/client.py`、`ui/src/sidebar.ts`、`ui/src/session.css`）**：
+  - 后端单行归一化 `step.label`（最多 160 字符）并保留完整 `step.detail`（最多 1200 字符）；右侧时间线步骤统一居中单行省略展示，鼠标悬停即在 `document.body` 挂载独立的 Frosted Graphite 悬浮卡 `#sb-step-tip`（1 秒轮询刷新不闪烁，支持内部滚动与一键复制）。
+
+### 修复与构建
+
+- **跨平台构建一致性与测试隔离（`ui/build.mjs`、`tests/test_codex_mcp.py`）**：
+  - `ui/build.mjs` 在打包 CSS/JS 前统一将 CRLF 归一化为 LF，消除 Windows 与 Linux CI 间 `ui/dist` 换行差异。
+  - 隔离 `TestAppServerClient` 测试的扩展线程持久化目录，并新增精简启动与步骤详情防回归单测。
+
 ## [4.0.0] - 2026-12-12
 
 ### 多模型工作台

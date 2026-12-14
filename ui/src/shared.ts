@@ -31,6 +31,7 @@ export interface CallStep {
   ts: string;
   kind: string;
   label: string;
+  detail?: string;
 }
 
 export interface TelemetryDay {
@@ -84,6 +85,7 @@ export interface TelemetryRecord {
   workspace_id?: string;
   seq?: number;
   call_id: string;
+  session_id?: string | null;
   job_id?: string | null;
   timestamp: string;
   date: string;

@@ -117,7 +117,7 @@
 .timeline .event {
   display: flex;
   position: relative;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   padding: 8px 3px;
   font-size: 13px;
@@ -146,7 +146,72 @@
 .event .node svg { width: 13px; height: 13px; color: inherit; stroke-width: 2.3; }
 .event.live .node, .event.stopped .node { color: var(--signal); background: var(--tint); }
 .event.live { color: var(--signal); font-weight: 600; }
-.event-label { min-width: 0; flex: 1; white-space: pre-wrap; }
+#sb-session, .event-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.event-label { flex: 1; }
+#sb-session-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--fg-border);
+  background: var(--fg-surface);
+}
+#sb-session-select, #sb-live-jump {
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 8px;
+  color: var(--fg-text);
+  background: var(--fg-surface-2);
+  border: 1px solid var(--fg-border);
+}
+#sb-session-select {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--fg-radius-sm);
+  text-overflow: ellipsis;
+}
+#sb-live-jump {
+  flex: none;
+  border-radius: 999px;
+  color: var(--fg-accent);
+  cursor: pointer;
+}
+#sb-step-tip {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  max-width: min(300px, calc(100vw - 24px));
+  max-height: min(240px, calc(100vh - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  color: var(--fg-text);
+  background: var(--fg-surface);
+  border: 1px solid var(--fg-border-strong);
+  border-radius: var(--fg-radius-sm);
+  box-shadow: 0 6px 22px #0003;
+  font-size: 12px;
+  user-select: text;
+  visibility: hidden;
+  opacity: 0;
+  transform: scale(.98);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms;
+}
+#sb-step-tip[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transform: scale(1);
+}
+#sb-step-tip-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#sb-step-tip button { margin-bottom: 5px; padding: 2px 6px; font-size: 11px; }
+@media (prefers-reduced-motion: reduce) {
+  #sb-step-tip { transition: none; }
+}
 .event time { flex: none; font-size: 11px; color: var(--hint); }
 .session-result {
   background: color-mix(in srgb, var(--brand) 4%, var(--panel));

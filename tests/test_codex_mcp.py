@@ -157,7 +157,10 @@ class TestCodexDiscoveryAndConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "config.toml").write_text(
-                'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "medium"\nservice_tier = "default"\n',
+                'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "medium"\nservice_tier = "default"\n'
+                '[mcp_servers.zeta]\ncommand = "local"\n'
+                '[mcp_servers.alpha.env]\nTOKEN = "example-token"\n'
+                '[mcp_servers."unsafe.name"]\ncommand = "local"\n',
                 encoding="utf-8",
             )
             (base / "models_cache.json").write_text(
@@ -179,6 +182,8 @@ class TestCodexDiscoveryAndConfig(unittest.TestCase):
             defaults = codex_client.read_codex_defaults(base)
             self.assertEqual(defaults["default_model"], "gpt-6.2-sol")
             self.assertEqual(defaults["default_reasoning_effort"], "medium")
+            self.assertEqual(defaults["mcp_server_names"], ["alpha", "zeta"])
+            self.assertNotIn("example-token", repr(defaults))
             self.assertIn("gpt-6.2-sol", defaults["cached_models"])
             self.assertEqual(
                 defaults["cached_models"]["gpt-6.2-sol"]["supported_reasoning_levels"],
@@ -324,11 +329,16 @@ class TestAppServerClient(unittest.TestCase):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.client = codex_client.CodexAppServerClient(sys.executable)
         self.client.telemetry = codex_client.TelemetryStore(Path(self.tmp) / "telemetry.jsonl")
+        self.client.settings = SettingsStore(Path(self.tmp) / "settings.json")
+        self.client.providers = ProviderManager(
+            store=ProviderStore(Path(self.tmp) / "providers.json"),
+            sessions_path=Path(self.tmp) / "ext-sessions.json",
+            telemetry=self.client.telemetry,
+        )
         self.client._jobs_path = Path(self.tmp) / "jobs.json"
         self.client._jobs.clear()
         self.client._finished_jobs.clear()
         self.client._job_events.clear()
-        self.addCleanup(self.client.shutdown)
         threads = []
 
         def track_thread(*args, **kwargs):
@@ -346,6 +356,7 @@ class TestAppServerClient(unittest.TestCase):
         client_threading.Thread.side_effect = track_thread
         self.enterContext(mock.patch.object(codex_mcp_client, "threading", client_threading))
         self.addCleanup(join_threads)
+        self.addCleanup(self.client.shutdown)
 
     def test_dual_slot_model_routing_fallback_force_and_stale_recovery(self) -> None:
         self.client.settings = SettingsStore(Path(self.tmp) / "settings.json")
@@ -487,7 +498,11 @@ class TestAppServerClient(unittest.TestCase):
             events = self.client._thread_queues["th-1"]
             for kind in ("commandExecution", "fileChange", "reasoning", "mcpToolCall", "plan", "agentMessage"):
                 item = {"type": kind, "phase": "final_answer", "text": "Final answer"}
+                if kind == "commandExecution":
+                    item.update(command="python --version")
                 for state in ("started", "completed"):
+                    if kind == "commandExecution":
+                        item = {**item, "status": state}
                     events.put({"method": f"item/{state}", "params": {"turnId": "turn-1", "item": item}})
             events.put({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
             return {"turn": {"id": "turn-1"}}
@@ -495,9 +510,10 @@ class TestAppServerClient(unittest.TestCase):
         telemetry = self.client.telemetry
         record_step = telemetry.record_step
 
-        def on_step(call_id, kind, label):
-            record_step(call_id, kind, label)
+        def on_step(call_id, **kwargs):
+            step = record_step(call_id, **kwargs)
             snapshots.append(telemetry.get_snapshot()["active_calls"][0])
+            return step
 
         with (
             mock.patch.object(self.client, "ensure_started"),
@@ -507,12 +523,32 @@ class TestAppServerClient(unittest.TestCase):
             result = self.client.ask(prompt="Test", cwd=self.tmp)
 
         self.assertEqual(result["text"], "Final answer")
-        self.assertEqual(snapshots[0]["progress_note"], "Started command execution")
+        self.assertEqual(snapshots[0]["progress_note"], "$ python --version")
+        self.assertEqual(snapshots[1]["steps"][-1]["detail"], "completed\n$ python --version")
         self.assertEqual(len(snapshots[0]["steps"]), 1)
         self.assertEqual(len(snapshots[-1]["steps"]), 12)
         self.assertEqual(snapshots[-1]["steps"][-1]["label"], "Final answer")
         self.assertEqual(snapshots[-1]["steps"][-1]["kind"], "agentMessage")
         self.assertIn("ts", snapshots[-1]["steps"][-1])
+
+    def test_record_step_preserves_single_line_label_and_full_detail(self) -> None:
+        store = self.client.telemetry
+        call_id = store.start_call(tool="codex_ask", model=None, reasoning_effort=None,
+                                   sandbox="read-only", cwd=self.tmp, prompt="Test")
+        raw_label = "  First line\n  " + "text " * 60
+        store.record_step(call_id, label=raw_label)
+        store.record_step(call_id, label="Short\n label", detail="Full\n detail", state="running", ts=0)
+        store.record_step(call_id, label="Plain label")
+        first, second, third = store.get_snapshot()["active_calls"][0]["steps"]
+        self.assertLessEqual(len(first["label"]), 160)
+        self.assertTrue(first["label"].startswith("First line text"))
+        self.assertTrue(first["label"].endswith("..."))
+        self.assertNotIn("\n", first["label"])
+        self.assertEqual(first["detail"], raw_label.strip())
+        self.assertEqual(second["label"], "Short label")
+        self.assertEqual(second["detail"], "Full\n detail")
+        self.assertEqual(second["state"], "running")
+        self.assertNotIn("detail", third)
 
     def test_step_history_is_bounded(self) -> None:
         store = self.client.telemetry
@@ -1074,6 +1110,48 @@ class TestAppServerClient(unittest.TestCase):
             pass
         self.assertEqual(self.client.manage_threads("reset")["cleared_threads"], 1)
         self.assertEqual(self.client._thread_locks, {})
+
+    def test_slim_codex_runtime_args_and_fallback(self) -> None:
+        names = {"mcp_server_names": ["safe-name", "also_OK", "unsafe.name", "bad\n", 42]}
+        script = """import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" in msg:
+        result = {"account": {"type": "chatgpt"}} if msg["method"] == "account/read" else {}
+        print(json.dumps({"id": msg["id"], "result": result}), flush=True)
+"""
+        popen = subprocess.Popen
+
+        def launch(args, **kwargs):
+            if "--disable" in args:
+                raise OSError("Unsupported options")
+            return popen([sys.executable, "-c", script], **kwargs)
+
+        with (
+            mock.patch.object(codex_mcp_client, "find_codex_exe", return_value=sys.executable),
+            mock.patch.object(codex_mcp_client, "read_codex_defaults", return_value=names),
+            mock.patch.object(codex_mcp_client.subprocess, "Popen", side_effect=launch) as started,
+            self.assertLogs(codex_mcp_client.__name__, level="WARNING"),
+        ):
+            self.client.ensure_started()
+            self.client.ensure_started()
+            fallback = self.client._proc
+            self.client.settings.update({"slim_codex_runtime": False})
+            self.client._active_app_calls = 1
+            self.client.ensure_started()
+            self.assertIs(self.client._proc, fallback)
+            self.client._active_app_calls = 0
+            self.client.ensure_started()
+            self.assertIsNot(self.client._proc, fallback)
+        self.assertEqual([call.args[0] for call in started.call_args_list], [
+            [self.client.codex_exe, "app-server", "-c", "model_verbosity=low",
+             "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false",
+             "--disable", "memories", "--disable", "plugins",
+             "-c", "mcp_servers.safe-name.enabled=false", "-c", "mcp_servers.also_OK.enabled=false", "--stdio"],
+            [self.client.codex_exe, "app-server", "--stdio"],
+            [self.client.codex_exe, "app-server", "--stdio"],
+        ])
+        self.assertFalse(self.client._started_slim_runtime)
 
     def test_failed_start_reports_last_60_stderr_lines_and_clears_stale_threads(self) -> None:
         popen = subprocess.Popen
