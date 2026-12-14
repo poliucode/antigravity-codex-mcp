@@ -326,7 +326,7 @@ const domSig = new Map<string, string>();
 const activeClocks = new Map<string, number>();
 let orbInstance: ParticleOrb | null = null;
 
-const app = new App({ name: "Codex Monitor", version }, {});
+const app = new App({ name: "Model Hub", version }, {});
 const style = document.createElement("style");
 style.textContent = DASHBOARD_CSS;
 document.head.prepend(style);

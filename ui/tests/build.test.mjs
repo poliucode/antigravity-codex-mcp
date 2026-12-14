@@ -15,7 +15,7 @@ test("a single debug target writes only its standalone bundle", (t) => {
   build("--outdir", dir, "--target", "sidebar", "--no-minify");
   assert.deepEqual(readdirSync(dir), ["sidebar.html"]);
   const html = readFileSync(join(dir, "sidebar.html"), "utf8");
-  assert.match(html, /<title>Codex Status<\/title>/);
+  assert.match(html, /<title>Task Status<\/title>/);
   assert.match(html, /function render[A-Za-z]+\(/);
   assert.match(html, /\.ui-switch/);
   for (const id of [

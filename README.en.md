@@ -1,8 +1,8 @@
 <div align="center">
 
-# Antigravity Codex MCP (`antigravity-codex-mcp`)
+# Antigravity Model Hub (`antigravity-codex-mcp`)
 
-**Run local Codex and compatible models from Antigravity. Track each session, route requests and monitor account quotas.**
+**Unified orchestration hub to run local Codex, DeepSeek, and compatible models from Antigravity. Track live sessions (`Task Status`), route requests, and monitor account quotas (`Model Hub`).**
 
 [简体中文](./README.md) · **English**
 
@@ -16,29 +16,36 @@
 
 ---
 
-## Model workbench
+## Model Hub & Core Capabilities
 
-Open `codex_open_monitor` after restarting the MCP service. Connections support Codex and OpenAI-compatible APIs. Give each account a distinct ID. Search or favorite models and select separate defaults for questions and coding tasks. Changes apply to future requests. The quota center displays subscription windows, official DeepSeek wallets, OpenRouter credits and local usage for other gateways.
+Open the global **`Model Hub`** workbench (via sidebar entry or `codex_open_monitor`) and the live **`Task Status`** right pane (`codex_open_status`). After upgrading, restart the `codex` MCP server in Antigravity and reopen both panels.
 
-The Codex connection uses the local app-server. External requests may send prompts and tool results to configured services. Use trusted endpoints and prefer environment references for keys.
+1. **Dual-Slot Multi-Engine Routing**: Configure separate defaults and reasoning efforts for Q&A (`codex_ask`) and coding tasks (`codex_run_task` / `codex_start_task`), with search, favorites, permission filtering, and `fallback` / `force` override policies. Preferences persist in `~/.gemini/config/codex-mcp-settings.json` without ever touching `~/.codex/config.toml`.
+2. **Slim Codex Subagent Runtime (`slim_codex_runtime`, on by default)**: Starts subagent `codex app-server` sessions with per-invocation CLI flags that disable redundant desktop MCP servers/plugins/memories and set low verbosity (automatically falling back to standard `--stdio` once if startup fails), cutting subagent startup and response latency.
+3. **Connections & Overhauled Quota Center**: Connect Official Codex, Official DeepSeek, OpenRouter, and arbitrary OpenAI-compatible gateways (with one-click remote model discovery and masked key storage). The redesigned Quota Center renders Official Codex 5h/weekly windows alongside structured `.wallet-card` cards for DeepSeek (paid vs. granted breakdown), OpenRouter credits, and local gateway telemetry.
+4. **Refined `Task Status` Sidebar**:
+   - **Discreet Session Popover**: Integrated directly into the subtitle row beneath `Current chat`, opening a strictly viewport-bounded search dropdown (with `Auto-follow latest`, manual locking, and an inline `Live` jump pill).
+   - **Compact Animated Hero Card**: Combines the 30px particle orb, 12-strand animated wave, active model + reasoning pill, and an embedded **5-hour used quota bar** with warning thresholds and reset countdown.
+   - **Single-Line Steps & Anti-Flicker Popover**: Translates Codex and DeepSeek step labels cleanly (in `zh` mode), ellipsizes long rows, and shows a scrollable, copyable `document.body` Frosted Graphite popover on hover that survives 1s polling without flickering.
+   - **File-Pill Result Card & Micro-Metric Footer**: Turns markdown `[label](path)` links into clickable file pills, adds one-click copy and collapsible fade preview, and pairs a 3-column micro-metric footer (`Total` / `Cached %` / `Output`).
 
-Pass the same unique `session_key` to execution tools and `codex_open_status`. The sidebar follows the host session and waits when the target is ambiguous. If the host does not signal chat switches, invoke `codex_open_status` again with the current chat’s key. Session overrides last until restart. Explicit threads, forced defaults and explicit request models take precedence. A change of provider starts or resumes that provider's own context.
+Official Codex runs locally via `codex app-server --stdio`. External services receive only configured prompts and authorized tool outputs; telemetry stays local at `~/.gemini/config/codex-mcp-telemetry.jsonl`.
 
-### Version 4.0 in pictures
+### Version 5.0 in pictures
 
-The overview brings together active work, usage, seven-day trends, model distribution and recent calls. Switch the chart between calls and tokens. These screenshots use sample data.
+> Fresh `v5.0.0` screenshots rendered from the production UI bundles with sample data:
 
-![Overview](./docs/images/dashboard-light.png)
+![Model Hub Overview (Light)](./docs/images/dashboard-light.png)
 
-[Dark mode](./docs/images/dashboard-dark.png) · [Connections and permissions](./docs/images/dashboard-providers.png) · [Account quotas](./docs/images/quota-overview.png)
+[Dark mode overview](./docs/images/dashboard-dark.png) · [Quota Center wallet cards](./docs/images/quota-overview.png) · [Connections & API permissions](./docs/images/dashboard-providers.png)
 
-In Models, choose a model and reasoning effort separately for Ask and Coding. Fallback respects an explicit model. Force overrides it for new requests. Existing threads retain their engine. Settings are saved to `~/.gemini/config/codex-mcp-settings.json` without changing `~/.codex/config.toml`.
+**Models** lets you search, favorite, and bind distinct defaults for Ask and Coding without editing `~/.codex/config.toml`.
 
-![Model picker](./docs/images/dashboard-models.png)
+![Model Hub Model Catalog](./docs/images/dashboard-models.png)
 
-The sidebar follows the conversation. The orb shows the current phase, with steps, results and files below. Open the model row to inspect quota or set a session override when the host supplies a stable workspace and session key.
+**Task Status** tracks each conversation with compact hero stats, 5-hour usage progress, mixed-source turn pills (`Codex` + `DS`), clickable file pills, and the 3-column micro-metric footer.
 
-![Current session](./docs/images/dashboard-sidebar.png)
+![Task Status Sidebar](./docs/images/dashboard-sidebar.png)
 
 ---
 
@@ -48,19 +55,19 @@ The sidebar follows the conversation. The orb shows the current phase, with step
 - **Python 3.11+** (3.13 recommended, zero external packages needed)
 - **Official OpenAI Codex** installed and signed in locally (`codex login` or Codex Desktop app)
 
-### 2. Install or upgrade to 4.0
+### 2. Install or upgrade to 5.0.0
 
-Extract the source archive from [v4.0.0](https://github.com/poliucode/antigravity-codex-mcp/releases/tag/v4.0.0) or clone the tag. The UI is prebuilt, so running the server requires no Node.js installation.
+Extract the source archive from [v5.0.0](https://github.com/poliucode/antigravity-codex-mcp/releases/tag/v5.0.0) or clone the tag. The UI is prebuilt, so running the server requires no Node.js installation.
 
 ```powershell
-git clone --branch v4.0.0 --depth 1 https://github.com/poliucode/antigravity-codex-mcp.git
+git clone --branch v5.0.0 --depth 1 https://github.com/poliucode/antigravity-codex-mcp.git
 cd antigravity-codex-mcp
 python run_server.py --doctor
 ```
 
 Add or update `codex` in `~/.gemini/config/mcp_config.json` using the [example](./examples/mcp_config.json). Replace the script path with the absolute path to your copy. If installing the wheel instead, run `python -m run_server --doctor` and set `args` to `["-m", "run_server"]` with the same Python interpreter.
 
-Before upgrading from 3.x, let active tasks finish. Keep your account and settings files, restart the MCP server and reopen both panels.
+Before upgrading from 3.x / 4.x to `5.0.0`, let active tasks finish. Your existing accounts and settings files remain 100% compatible; restart the `codex` MCP server and reopen **Model Hub** and **Task Status**.
 
 ### 3. Enable Autonomous Orchestrator Delegation (Recommended)
 Copy the bundled Rule and Skill into your Antigravity global config directory:

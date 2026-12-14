@@ -35,15 +35,15 @@ SYNC_HANDOFF_DESCRIPTION = (
 RESOURCES: list[dict[str, Any]] = [
     {
         "uri": SIDEBAR_URI,
-        "name": "Codex Execution Status",
+        "name": "Task Status",
         "description": "Minimalist right-pane execution monitor showing session-scoped 16-state particle orb, progress, and step checklist.",
         "mimeType": MIME_MCP_APP,
         "_meta": {"ui": {"prefersBorder": False}},
     },
     {
         "uri": DASHBOARD_URI,
-        "name": "Codex Monitor",
-        "description": "Model workbench for routing, connections, per-account quotas, usage and threads.",
+        "name": "Model Hub",
+        "description": "Antigravity Model Hub workbench for routing, connections, per-account quotas, usage and threads.",
         "mimeType": MIME_MCP_APP,
         "_meta": {"ui": {"prefersBorder": False}},
     },
@@ -236,7 +236,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
         },
         {
             "name": "codex_open_monitor",
-            "description": "Open the full global Codex Monitor dashboard showing 5h/weekly quota, model usage, tokens, 7-day trends, and call history.",
+            "description": "Open the full Antigravity Model Hub dashboard showing 5h/weekly quota, model usage, tokens, 7-day trends, and call history.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -253,7 +253,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                 "ui": {"resourceUri": DASHBOARD_URI},
                 "com.google.antigravity/ui": {
                     "entrypoints": [
-                        {"type": "global", "title": "Codex Monitor"},
+                        {"type": "global", "title": "Model Hub"},
                     ]
                 },
             },
@@ -283,7 +283,7 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                 "ui": {"resourceUri": SIDEBAR_URI},
                 "com.google.antigravity/ui": {
                     "entrypoints": [
-                        {"type": "aux_pane", "title": "Codex Status"},
+                        {"type": "aux_pane", "title": "Task Status"},
                     ]
                 },
             },
@@ -466,7 +466,7 @@ def _format_tool_output(tool_name: str, data: dict[str, Any]) -> str:
         stats = data.get("stats") or {}
         active = data.get("active_calls") or []
         header = (
-            f"[Codex Monitor | Active: {len(active)} | "
+            f"[Model Hub | Active: {len(active)} | "
             f"Today: {stats.get('today_calls', 0)} | Total: {stats.get('total_calls', 0)} | "
             f"Tokens: {stats.get('total_tokens', 0)}]"
         )

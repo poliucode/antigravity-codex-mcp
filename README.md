@@ -1,8 +1,8 @@
 <div align="center">
 
-# Antigravity Codex MCP (`antigravity-codex-mcp`)
+# Antigravity Model Hub (`antigravity-codex-mcp`)
 
-**在 Antigravity 里调用本机 Codex 和兼容模型，按会话跟踪任务、管理模型路由与账户额度。**
+**在 Antigravity 里统一调度本机 Codex、DeepSeek 与兼容模型，按会话跟踪实时任务状态（`Task Status`）、管理多模型路由与账户额度大盘（`Model Hub`）。**
 
 **简体中文** · [English](./README.en.md)
 
@@ -16,32 +16,44 @@
 
 ---
 
-## 模型工作台
+## Model Hub 与核心能力
 
-运行 `codex_open_monitor` 打开工作台。更新后重启 MCP 服务并重新打开面板，宿主已加载的 HTML 不会自动替换。
+在 Antigravity 中点击全局入口 **`Model Hub`**（或调用 `codex_open_monitor`）打开多模型监控工作台，在右侧辅助窗打开 **`Task Status`**（或调用 `codex_open_status`）实时跟踪当前会话任务。升级后重启 `codex` MCP 服务并重新打开面板即可生效。
 
-1. **模型接入**支持官方 Codex 和 OpenAI 兼容服务。为不同账户建立不同连接 ID，可用环境变量引用密钥。兼容服务会收到请求内容及允许读取的工具结果。仅向可信服务授予工作区权限。
-2. **模型选择**按问答和编码设置默认值。搜索名称、连接或模型 ID，点击星标收藏。选择立即保存，已发出的任务继续使用原路由。受限制的编码模型不能选为可写任务默认值。
-3. **额度中心**分别显示 Codex 订阅窗口、DeepSeek 官方钱包和 OpenRouter 官方账户余额。模型目录缓存 5 分钟，额度缓存 60 秒。网关的调用和 Token 数来自本机保留的遥测记录。余额缺失不等于余额为零。
-4. **右侧面板**通过 `codex_open_status` 传入与执行请求相同的 `session_key`，需要时传入 `thread_id` 消除歧义。一个项目内每个聊天应使用不同的键。侧栏自动跟随宿主提供的会话，未能唯一定位时等待会话信息。宿主没有提供切换信号时，在当前聊天中用相同的 `session_key` 再次调用 `codex_open_status`。侧栏只在稳定的工作区和会话键可用时允许选择会话模型，重启后恢复默认。显式线程优先，其次为强制默认、显式模型、会话覆盖、任务默认。跨供应商不会自动传递对话历史。
+1. **多引擎路由与模型选择**：问答（`codex_ask`）与编码任务（`codex_run_task` / `codex_start_task`）支持独立配置默认模型与推理等级，支持搜索、星标收藏、权限过滤以及「缺省时使用 / 强制使用」策略。设置保存在 `~/.gemini/config/codex-mcp-settings.json`，绝不改动 `~/.codex/config.toml`。
+2. **精简子代理运行时（`slim_codex_runtime` 默认开启）**：启动子代理 `codex app-server` 时按次通过只读启动参数停用桌面端冗余 MCP 服务器、插件与记忆读写并设置低冗长度，启动失败自动平滑回退标准 `--stdio`，显著降低子代理响应延迟。
+3. **模型接入与账户额度中心**：支持本机官方 Codex、`DeepSeek 官方`、OpenRouter 及任意 OpenAI 兼容中转站，一键拉取远端模型列表并自动脱敏密钥；额度中心卡片化呈现 Codex 订阅 5 小时/周窗口、DeepSeek 官方钱包（充值/赠送拆分）、OpenRouter 余额以及自定义网关本机调用统计。
+4. **Task Status 轻量执行面板**：
+   - 将会话切换融入「当前会话」副标题行，点击打开**不越界自绘搜索下拉浮层**（支持「自动跟随最新」、手动锁定会话与 `● 新会话` 一键跳回），并修复短时任务与多轮焦点追踪。
+   - **纤薄一体化状态卡片**：合并显示执行阶段、粒子球、12 股流动波浪动效、当前模型与推理等级胶囊，以及内嵌 **5 小时已用百分比进度条**（含阈值预警色与重置倒计时）。
+   - **中文化单行时间线 + 防闪烁悬浮卡**：中文模式下自动本地化 Codex 与 DeepSeek 执行步骤，单行省略显示并在悬停时弹出独立的 `document.body` 悬浮详情卡（轮询不闪烁，支持内部滚动与一键复制）。
+   - **「执行结果」文件胶囊与精致底栏**：自动将 Markdown 路径链接解析为行内可点击文件胶囊、支持长文渐隐折叠与一键复制；底部三列微指标卡直观呈现总 Token、缓存命中率、输出量与工作区上下文。
 
-官方连接通过本机 `codex app-server --stdio` 调用。外部模型、目录与额度查询可能直接访问配置的远端 API。遥测默认保存在 `~/.gemini/config/codex-mcp-telemetry.jsonl`。请遵守各供应商的使用条款。
+官方连接 100% 通过本机 `codex app-server --stdio` 调用，仅向用户配置并授权的第三方服务发送请求内容与允许读取的工具结果；遥测默认保存在 `~/.gemini/config/codex-mcp-telemetry.jsonl`。
 
-### 4.0 界面
+### 5.0 界面一览
 
-以下截图使用模拟数据。概览将当前任务、关键指标、近七天趋势、模型调用分布和最近调用放在同一页。趋势图支持切换调用数和 Token 量，展开分布可查看模型明细。
+> 以下展示使用预置样本数据渲染的 `v5.0.0` 实景截图，包含浅色/深色主题、额度中心、模型选择、模型接入与右侧 `Task Status` 面板：
 
-![浅色工作台](./docs/images/dashboard-light.png)
+#### Model Hub 概览（浅色 / 深色）
 
-[查看深色工作台](./docs/images/dashboard-dark.png) · [模型接入与权限](./docs/images/dashboard-providers.png) · [账户额度](./docs/images/quota-overview.png)
+![Model Hub 浅色概览](./docs/images/dashboard-light.png)
 
-**模型选择**中，问答和编码各有一组模型与推理等级。默认策略「缺省时使用」保留请求指定的模型。「强制使用」会覆盖新请求中的显式模型，已绑定线程仍沿用原引擎。设置保存在 `~/.gemini/config/codex-mcp-settings.json`，无需改写 `~/.codex/config.toml`。
+[查看深色主题概览](./docs/images/dashboard-dark.png)
 
-![按提供方分组的模型菜单](./docs/images/dashboard-models.png)
+#### 额度中心与多账号余额卡片
 
-**当前会话**自动跟随聊天。粒子球旁只显示阶段，具体步骤、结果和文件放在下方。点击模型行查看额度或设置会话模型。没有稳定会话标识时，该操作不可用。
+![额度中心](./docs/images/quota-overview.png)
 
-![右侧会话面板](./docs/images/dashboard-sidebar.png)
+#### 模型选择（问答 / 编码双槽）与模型接入
+
+![模型选择](./docs/images/dashboard-models.png)
+
+[查看模型接入与 API 权限配置](./docs/images/dashboard-providers.png)
+
+#### Task Status 右侧会话面板（多轮混合来源 · 文件胶囊 · 微指标底栏）
+
+![Task Status 右侧会话面板](./docs/images/dashboard-sidebar.png)
 
 ---
 
@@ -52,7 +64,7 @@ flowchart LR
     subgraph AGY["Google Antigravity (Orchestrator)"]
         P["Planner (强推理规划)<br/>读取 codex-orchestrator Rule"]
         E["Executor (轻量执行/验收)<br/>遵循 codex-orchestration Skill"]
-        UI["模型工作台与当前会话<br/>Codex Monitor · Codex Status"]
+        UI["Antigravity Model Hub 界面<br/>Model Hub · Task Status"]
     end
 
     subgraph MCP["antigravity-codex-mcp (零依赖 Python)"]
@@ -79,12 +91,12 @@ flowchart LR
 - Python **3.11+**（推荐 Python 3.13，**零外部依赖**，无需 `pip install`）
 - 本机已安装并登录 **OpenAI 官方 Codex**（桌面版或 CLI 均可，确认 `codex login` 状态正常）
 
-### 2. 安装或升级至 4.0
+### 2. 安装或升级至 5.0.0
 
-下载 [v4.0.0 发布包](https://github.com/poliucode/antigravity-codex-mcp/releases/tag/v4.0.0) 中的源码并解压，或运行以下命令。源码自带构建好的界面，运行服务无需安装 Node.js。
+下载 [v5.0.0 发布包](https://github.com/poliucode/antigravity-codex-mcp/releases/tag/v5.0.0) 中的源码并解压，或运行以下命令。源码自带构建好的界面，运行服务无需安装 Node.js。
 
 ```powershell
-git clone --branch v4.0.0 --depth 1 https://github.com/poliucode/antigravity-codex-mcp.git
+git clone --branch v5.0.0 --depth 1 https://github.com/poliucode/antigravity-codex-mcp.git
 cd antigravity-codex-mcp
 python run_server.py --doctor
 ```
@@ -108,7 +120,7 @@ python run_server.py --doctor
 
 也可安装发布页提供的 wheel，使用同一个 Python 解释器运行 `python -m run_server --doctor`，并将上面的 `args` 改为 `["-m", "run_server"]`。
 
-从 3.x 升级时，先等在途任务结束，再更新文件。保留本机账户和设置文件，重启 MCP 服务并重新打开面板。
+从 3.x / 4.x 升级至 `5.0.0` 时，先等待在途任务完成再更新文件；本机账户、供应商配置与设置文件完全兼容保留，升级后在 Antigravity MCP 管理中重启 `codex` 服务并重新打开 **`Model Hub`** 与 **`Task Status`** 面板即可。
 
 ### 3. 开启 Orchestrator 自主分派（推荐）
 将仓库自带的规则与 Skill 模板复制到你的 Antigravity 全局配置目录：
@@ -135,8 +147,8 @@ python run_server.py --doctor
 | `codex_task_status` | 状态查询 | Model | 查询异步任务实时进度、模型、耗时与最终结果 |
 | `codex_cancel_task` | 任务控制 | Model + App | 中断运行中的异步任务 |
 | `codex_manage_threads` | 会话管理 | Model | 查看活跃 `thread_id`（按项目分组）、关闭单个线程或整项目线程（`close_project`），或重置 `app-server` |
-| `codex_open_monitor` | Dashboard | Model + 左侧全局 | 打开模型工作台，查看趋势、模型路由、账户额度、连接与线程 |
-| `codex_open_status` | Sidebar | Model + 右侧面板 | 跟随当前会话，显示状态、执行步骤、结果和变更文件 |
+| `codex_open_monitor` | Dashboard | Model + 左侧全局 | 打开 **Model Hub** 全局工作台，查看趋势、模型路由、账户额度卡片、连接与线程 |
+| `codex_open_status` | Sidebar | Model + 右侧面板 | 打开/锁定 **Task Status** 面板，跟踪当前会话状态、中文步骤、文件胶囊与微指标底栏 |
 | `codex_get_telemetry` | 数据拉取 | App-only | 供面板轮询实时在途调用、7 天趋势、统计与历史（零主模型 Token） |
 | `codex_clear_telemetry` | 数据清理 | App-only | 清空本地持久化遥测记录 |
 | `codex_app_health` | 健康诊断 | App-only | 供面板展示官方协议直连状态、认证模式、二进制路径与 UI 产物健康度 |

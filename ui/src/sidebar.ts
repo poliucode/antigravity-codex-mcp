@@ -21,7 +21,6 @@ import {
   openFileInAuxPane,
   renderFileChips,
   renderLangButton,
-  renderTokenBreakdown,
   resolveLogicalSessionId,
   resolveRecordProject,
   shortCwd,
@@ -36,14 +35,14 @@ ${FROSTED_BASE_CSS}
 html, body { width: 100%; max-width: 100%; overflow-x: hidden; }
 html, body { background: var(--fg-surface); }
 .sb-card {
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
-  padding: 10px 12px; width: 100%; max-width: 100%; overflow-wrap: anywhere;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
+  padding: 9px 11px; width: 100%; max-width: 100%; overflow-wrap: anywhere;
 }
 .sb-card > * { min-width: 0; }
 .sb-card [hidden], .sb-card > :empty { display: none !important; }
 .sb-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
-.sb-head-title { font-size: 14px; font-weight: 650; }
-.sb-head .btn { padding: 4px 7px; color: var(--fg-muted); background: transparent; }
+.sb-head-title { font-size: 12.5px; font-weight: 600; color: var(--fg-muted); }
+.sb-head .btn { padding: 0 6px; color: var(--fg-muted); background: transparent; }
 .sb-files .file-path {
   min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere;
   text-align: left; overflow: visible;
@@ -99,11 +98,6 @@ html, body { background: var(--fg-surface); }
   background: color-mix(in srgb, var(--fg-err) 10%, transparent);
   color: var(--fg-err); font-size: 11.5px; overflow-wrap: anywhere;
 }
-.sb-foot {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px;
-  padding-top: 7px; border-top: 1px solid var(--fg-border);
-  font-size: 11px; color: var(--fg-muted);
-}
 `;
 
 interface SidebarTurn extends TelemetryRecord {
@@ -140,7 +134,7 @@ style.textContent = SIDEBAR_CSS;
 document.head.prepend(style);
 
 const root = document.getElementById("app") as HTMLDivElement;
-const app = new App({ name: "Codex Status", version }, {});
+const app = new App({ name: "Task Status", version }, {});
 
 let snapshot: TelemetrySnapshot | null = null;
 let orb: ParticleOrb | null = null;
@@ -376,10 +370,30 @@ const STEP_ITEM_ZH: Record<string, [string, string]> = {
   read: ["开始读取文件", "完成文件读取"],
   search: ["开始检索代码", "完成代码检索"],
   testing: ["开始运行测试", "完成测试运行"],
+  read_file: ["开始读取文件", "完成读取文件"],
+  edit_file: ["开始编辑文件", "完成编辑文件"],
+  write_file: ["开始写入文件", "完成写入文件"],
+  list_dir: ["开始查看目录", "完成查看目录"],
+  search_files: ["开始检索文件", "完成检索文件"],
+  run_command: ["开始执行命令", "完成执行命令"],
+};
+
+const STEP_TOOL_PREFIX_ZH: Record<string, string> = {
+  read_file: "读取文件",
+  edit_file: "编辑文件",
+  write_file: "写入文件",
+  list_dir: "查看目录",
+  search_files: "检索文件",
+  run_command: "执行命令",
 };
 
 const STEP_EXACT_ZH: Record<string, string> = {
   starting: "开始执行",
+  connected: "已连接模型",
+  connecting: "正在连接模型",
+  queued: "排队等待中",
+  thinking: "正在思考",
+  generating: "正在生成回复",
   "turn started": "开始本轮执行",
   "turn completed": "完成本轮执行",
   "turn failed": "本轮执行失败",
@@ -396,6 +410,11 @@ function localizeStepLabel(raw: string): string {
   if (m) {
     const pair = STEP_ITEM_ZH[m[2].trim().toLowerCase()];
     if (pair) return m[1].toLowerCase() === "started" ? pair[0] : pair[1];
+  }
+  const toolMatch = trimmed.match(/^(read_file|edit_file|write_file|list_dir|search_files|run_command)\s+(.+)$/i);
+  if (toolMatch) {
+    const verb = STEP_TOOL_PREFIX_ZH[toolMatch[1].toLowerCase()];
+    if (verb) return `${verb} ${toolMatch[2]}`;
   }
   return trimmed;
 }
@@ -625,13 +644,13 @@ function mountShell(): void {
       <div id="sb-summary"></div>
       <div id="sb-files"></div>
       <div id="sb-err"></div>
-      <div class="sb-foot mono tabular" id="sb-foot"></div>
+      <div class="sb-foot tabular" id="sb-foot"></div>
     </section>`;
 
   const canvas = document.getElementById("sb-orb-canvas") as HTMLCanvasElement | null;
   if (canvas) {
     try {
-      orb = new ParticleOrb(canvas, 40);
+      orb = new ParticleOrb(canvas, 30);
     } catch {
       orb = null;
     }
@@ -883,22 +902,59 @@ function renderState(force = false): void {
   }
 
   if (footEl) {
-    const tokensText = rec.token_usage ? renderTokenBreakdown(rec.token_usage) : "";
-    const leftParts = [
-      rec.tool,
-      rec.tool_calls_count ? t("toolCallsCount", { n: rec.tool_calls_count }) : "",
-      rec.sandbox, shortCwd(rec.cwd),
-    ].filter(Boolean).join(" · ");
-    const right =
+    const sandboxLabel = rec.sandbox === "workspace-write" || rec.sandbox === "workspaceWrite"
+      ? tr("可写", "Write")
+      : rec.sandbox === "read-only" || rec.sandbox === "readOnly"
+        ? tr("只读", "Read-only")
+        : rec.sandbox || "";
+    const pills = [
+      sandboxLabel ? `<span class="foot-pill">${escapeHtml(sandboxLabel)}</span>` : "",
+      rec.tool_calls_count ? `<span class="foot-pill">${escapeHtml(t("toolCallsCount", { n: rec.tool_calls_count }))}</span>` : "",
+    ].filter(Boolean).join("");
+    const cancelBtn =
       isRunning && !disconnected && !rec.cancelling && rec.job_id
-        ? `<button type="button" class="btn btn-danger" data-cancel="${escapeHtml(rec.job_id)}">${escapeHtml(t("cancel"))}</button>`
+        ? `<button type="button" class="foot-cancel" data-cancel="${escapeHtml(rec.job_id)}">${escapeHtml(t("cancel"))}</button>`
         : "";
+
+    let gridHtml = "";
+    const u = rec.token_usage;
+    if (u) {
+      const hitRate = u.input_tokens > 0 ? Math.round((u.cached_input_tokens / u.input_tokens) * 100) : 0;
+      const tipDetail = [
+        `${t("tokensTotal")} ${Number(u.total_tokens ?? 0).toLocaleString()}`,
+        `${t("tokensInput")} ${Number(u.input_tokens ?? 0).toLocaleString()}`,
+        `${t("tokensCached")} ${Number(u.cached_input_tokens ?? 0).toLocaleString()} (${hitRate}%)`,
+        `${t("tokensOutput")} ${Number(u.output_tokens ?? 0).toLocaleString()}`,
+        u.reasoning_output_tokens ? `${t("tokensReasoning")} ${Number(u.reasoning_output_tokens).toLocaleString()}` : "",
+      ].filter(Boolean).join(" · ");
+      gridHtml = `<div class="foot-grid" data-step-tip="${escapeHtml(tipDetail)}">
+        <div class="foot-stat">
+          <span class="foot-stat-k">${escapeHtml(tr("总 Token", "Total"))}</span>
+          <span class="foot-stat-v">${escapeHtml(formatTokens(u.total_tokens))}</span>
+        </div>
+        <div class="foot-stat">
+          <span class="foot-stat-k">${escapeHtml(tr("缓存命中", "Cached"))}</span>
+          <span class="foot-stat-v ${hitRate > 0 ? "is-ok" : ""}">${hitRate}%${u.cached_input_tokens ? `<span class="foot-stat-sub">${escapeHtml(formatTokens(u.cached_input_tokens))}</span>` : ""}</span>
+        </div>
+        <div class="foot-stat">
+          <span class="foot-stat-k">${escapeHtml(tr("输出", "Output"))}</span>
+          <span class="foot-stat-v">${escapeHtml(formatTokens(u.output_tokens))}${u.reasoning_output_tokens ? `<span class="foot-stat-sub">R:${escapeHtml(formatTokens(u.reasoning_output_tokens))}</span>` : ""}</span>
+        </div>
+      </div>`;
+    }
+
+    const ctxShort = [rec.tool, shortCwd(rec.cwd)].filter(Boolean).join(" · ");
+    const ctxFull = [rec.tool, rec.cwd].filter(Boolean).join(" · ");
     footEl.innerHTML = `
-      <div style="display:grid;gap:3px;min-width:0;flex:1;">
-        <span class="sb-context">${ICONS.clock}<span id="sb-elapsed">${formatDuration(isRunning ? rec.elapsed_ms || 0 : rec.duration_ms)}</span><span>${escapeHtml(leftParts)}</span></span>
-        ${tokensText ? `<div class="tokens">${tokensText}</div>` : ""}
+      <div class="foot-top">
+        <div class="foot-left">
+          <span class="foot-clock">${ICONS.clock}<span id="sb-elapsed">${formatDuration(isRunning ? rec.elapsed_ms || 0 : rec.duration_ms)}</span></span>
+          ${pills}
+        </div>
+        ${cancelBtn}
       </div>
-      ${right}`;
+      ${gridHtml}
+      ${ctxShort ? `<div class="foot-ctx" data-step-tip="${escapeHtml(ctxFull)}">${escapeHtml(ctxShort)}</div>` : ""}`;
   }
 }
 
@@ -908,7 +964,7 @@ stepTip.innerHTML = `<button type="button" class="btn btn-subtle">${ICONS.copy}<
 document.body.append(stepTip);
 const stepTipText = stepTip.querySelector<HTMLDivElement>("#sb-step-tip-text")!;
 const stepTipCopy = stepTip.querySelector<HTMLButtonElement>("button")!;
-const stepAnchorSelector = "#sb-session, #sb-hero-model-name, .event-label, .md-file-pill";
+const stepAnchorSelector = "#sb-session, #sb-hero-model-name, .event-label, .md-file-pill, .foot-grid, .foot-ctx";
 let tipAnchor: HTMLElement | null = null;
 let tipOpenTimer = 0;
 let tipCloseTimer = 0;

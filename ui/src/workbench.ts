@@ -25,6 +25,19 @@ export function balance(a?: Account) {
   return (a.balances || []).map((b) => b.currency + " " + b.total_balance).join(" · ") + suffix;
 }
 
+function walletAvatarMeta(a: Account): { code: string; tone: string } {
+  const idLow = (a.id || "").toLowerCase();
+  const nameLow = (a.name || "").toLowerCase();
+  if (idLow.includes("deepseek") || nameLow.includes("deepseek")) {
+    return { code: "DS", tone: "av-ds" };
+  }
+  if (idLow.includes("openrouter") || nameLow.includes("openrouter")) {
+    return { code: "OR", tone: "av-or" };
+  }
+  const clean = (a.name || a.id || "GW").replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, "");
+  return { code: (clean.slice(0, 2) || "GW").toUpperCase(), tone: a.kind === "local" ? "av-local" : "av-gw" };
+}
+
 export function accountsHTML(accounts: Account[], snap: TelemetrySnapshot | null) {
   return accounts
     .map((a) => {
@@ -42,19 +55,59 @@ export function accountsHTML(accounts: Account[], snap: TelemetrySnapshot | null
             : local
               ? tr("本机统计", "Local usage")
               : tr("已更新", "Updated");
+      const dotTone = a.error ? "is-err" : a.stale ? "is-warn" : local ? "is-local" : "";
+      const avatar = walletAvatarMeta(a);
+
       const details = (a.balances || [])
-        .map(
-          (b) =>
-            `<div><strong style="font-size:22px">${esc(b.currency)} ${esc(String(b.total_balance))}</strong><p>${esc([b.topped_up_balance != null ? tr("充值 ", "Paid ") + b.topped_up_balance : "", b.granted_balance != null ? tr("赠送 ", "Grant ") + b.granted_balance : ""].filter(Boolean).join(" · "))}</p></div>`,
-        )
+        .map((b) => {
+          const chips = [
+            b.topped_up_balance != null
+              ? `<span class="wallet-sub-chip">${tr("充值", "Paid")} <b>${esc(String(b.topped_up_balance))}</b></span>`
+              : "",
+            b.granted_balance != null
+              ? `<span class="wallet-sub-chip">${tr("赠送", "Grant")} <b>${esc(String(b.granted_balance))}</b></span>`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("");
+          return `<div class="wallet-bal-row">
+            <span class="wallet-amount-wrap"><span class="wallet-currency">${esc(b.currency)}</span><strong class="wallet-amount tabular">${esc(String(b.total_balance))}</strong></span>
+            ${chips ? `<div class="wallet-sub-chips">${chips}</div>` : ""}
+          </div>`;
+        })
         .join("");
-      return `<article class="fg-shell section" style="min-width:0;overflow-wrap:anywhere">
- <div class="section-head"><h3>${esc(a.name)} ${a.name !== a.id ? `<small class="muted">${esc(a.id)}</small>` : ""}</h3>
- ${local ? "" : `<button class="btn" data-wallet="${esc(a.id)}" ${a.refreshing ? "disabled" : ""}>${tr("刷新", "Refresh")}</button>`}</div>
- <p class="muted">${state}${time ? " · " + esc(time) : ""}</p>
- ${a.error ? `<p role="status">${esc(a.error)}</p>` : ""}
- ${local ? `<strong>${calls} ${tr("次调用", "calls")} · ${tokens.toLocaleString()} tokens</strong><p class="muted">${tr("仅本机已记录用量，远端余额未知", "Recorded locally. Remote balance unknown.")}</p>` : details || "—"}
- <small class="muted">${esc((a.models || []).join(" · "))}</small></article>`;
+
+      const metricsBody = local
+        ? `<div class="wallet-local-grid">
+            <div class="wallet-local-stat"><span class="wallet-stat-k">${tr("累计调用", "Calls")}</span><strong class="wallet-stat-v tabular">${calls}</strong></div>
+            <div class="wallet-local-stat"><span class="wallet-stat-k">${tr("累计 Token", "Tokens")}</span><strong class="wallet-stat-v tabular">${tokens.toLocaleString()}</strong></div>
+          </div>
+          <p class="wallet-local-note">${tr("仅本机已记录用量，远端余额未知", "Recorded locally. Remote balance unknown.")}</p>`
+        : details || `<span class="muted">—</span>`;
+
+      const modelsList = (a.models || [])
+        .map((m) => `<span class="wallet-model-chip">${esc(m)}</span>`)
+        .join("");
+
+      return `<article class="wallet-card" data-kind="${esc(a.kind)}" data-provider="${esc(a.id)}">
+        <div class="wallet-head">
+          <div class="wallet-ident">
+            <span class="wallet-avatar ${avatar.tone}" aria-hidden="true">${esc(avatar.code)}</span>
+            <div class="wallet-title-col">
+              <h3>${esc(a.name)}${a.name !== a.id ? `<span class="wallet-id mono">${esc(a.id)}</span>` : ""}</h3>
+              <div class="wallet-sub">
+                <span class="wallet-dot ${dotTone}" aria-hidden="true"></span>
+                <span>${esc(state)}</span>
+                ${time ? `<span class="wallet-time tabular">${esc(time)}</span>` : ""}
+              </div>
+            </div>
+          </div>
+          ${local ? "" : `<button type="button" class="btn wallet-refresh" data-wallet="${esc(a.id)}" ${a.refreshing ? "disabled" : ""}>${tr("刷新", "Refresh")}</button>`}
+        </div>
+        ${a.error ? `<div class="wallet-err" role="status">${esc(a.error)}</div>` : ""}
+        <div class="wallet-metrics">${metricsBody}</div>
+        ${modelsList ? `<div class="wallet-models">${modelsList}</div>` : ""}
+      </article>`;
     })
     .join("");
 }

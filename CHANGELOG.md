@@ -3,6 +3,32 @@
 本文件记录 `antigravity-codex-mcp` 的所有重要版本变更。
 <!-- 请统一使用简体中文编写更新日志，GitHub Release 工作流会自动提取对应 `## [x.y.z]` 章节作为发布说明 -->
 
+## [5.0.0] - 2026-12-14
+
+### 品牌升级与架构里程碑
+
+- **正式更名为 Antigravity Model Hub**：
+  - 将 MCP UI 全局大盘入口升级为 **`Model Hub`**，右侧实时辅助面板入口升级为 **`Task Status`**，并将插件定位拓展为统一调度本机 Codex、DeepSeek 与兼容模型的智能编排中枢（完整保持 `codex_*` MCP 工具名称与 `~/.gemini/config/codex-mcp-*.json` 配置向后兼容，无迁移成本）。
+
+### Model Hub 全局工作台与额度中心重构
+
+- **1480px 宽屏卡片层级（`ui/src/monitor.css`）**：
+  - 放弃原本大面积留白加细分割线的扁平布局，采用柔和浅灰画布 `--bg` 搭配独立圆角白卡 `--paper` 与轻阴影，全面统一「概览」KPI 四卡、双栏趋势与分布图、最近调用列表（新增状态胶囊与悬停底色）、协议健康区块以及「模型选择 / 模型接入 / 调用历史」全部标签页的视觉规范（同步适配深色主题）。
+- **额度中心 `.wallet-card` 账号卡片重构（`ui/src/workbench.ts`、`ui/src/monitor.css`）**：
+  - 为 `DeepSeek 官方`、`OpenRouter` 与自定义网关重构结构化账号钱包卡片：配备 `DS` / `OR` 专属徽标头像、状态小圆点与时间戳、醒目货币余额主数字与「充值 / 赠送」细分胶囊，以及圆角模型目录芯片，与上方官方 Codex 额度卡视觉完全一致。
+
+### Task Status 右侧面板终极精修
+
+- **顶栏、按钮与动效卡片比例全面瘦身（`ui/src/session.css`、`ui/src/sidebar.ts`）**：
+  - 使用 `.session-view.sb-card` 高优先级样式消除全局 `controls.css` 的大按钮撑高问题，将 `Thread` / `EN` / `复制` 按钮统一精简至 `21px` 高度；将粒子球缩小为 `30px`，顶部状态卡与内嵌 5h 进度条更加纤薄精致。
+- **底部三列微指标卡 & DeepSeek 执行过程中文化（`ui/src/sidebar.ts`、`ui/src/session.css`）**：
+  - 底部状态区告别零散等宽折行，改为与多轮芯片呼应的微卡片容器（耗时与权限/工具胶囊 + 三列对齐 `总 Token` / `缓存命中率` / `输出` 网格 + 单行省略工作区路径，悬停即显示完整五项明细）。
+  - 扩展 `localizeStepLabel()` 覆写 `Connected`、`Started/Completed read_file`、`edit_file`、`write_file`、`run_command` 等第三方/工具过程文案，实现 Codex 与 DeepSeek 双引擎时间线全中文一致展示。
+
+### 文档与视觉资产
+
+- 更新中文 [README.md](./README.md) 与英文 [README.en.md](./README.en.md) 介绍，并使用基于 `v5.0.0` 生产构建直出的全套 2x 高清截图（[docs/images/](./docs/images)）替换旧版图片。
+
 ## [4.0.3] - 2026-12-14
 
 ### 优化与新增

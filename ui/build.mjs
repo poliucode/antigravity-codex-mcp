@@ -6,9 +6,9 @@ import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const entries = new Map([
-  ["sidebar", "Codex Status"],
-  ["dashboard", "Model Workbench"],
-  ["card", "Codex Call Card"], // Older hosts may still request this resource.
+  ["sidebar", "Task Status"],
+  ["dashboard", "Model Hub"],
+  ["card", "Model Hub Task Card"], // Older hosts may still request this resource.
 ]);
 const { values } = parseArgs({
   options: {

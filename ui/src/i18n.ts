@@ -4,7 +4,7 @@ const STORAGE_KEY = "codex_mcp_ui_lang";
 
 const MESSAGES = {
   zh: {
-    monitorTitle: "模型工作台",
+    monitorTitle: "Model Hub",
     officialBadge: "官方本地协议",
     officialBadgeTitle: "100% 调用本机 OpenAI 官方 codex app-server --stdio，无逆向、无第三方代理、无非官方封号风险",
     statusReady: "就绪",
@@ -290,7 +290,7 @@ const MESSAGES = {
     sbLiveDot: "运行中",
   },
   en: {
-    monitorTitle: "Model Workbench",
+    monitorTitle: "Model Hub",
     officialBadge: "Official Local RPC",
     officialBadgeTitle: "100% official local OpenAI `codex app-server --stdio`. Zero reverse-engineering, zero third-party proxy, zero unofficial ban risk.",
     statusReady: "Ready",
