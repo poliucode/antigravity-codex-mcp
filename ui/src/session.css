@@ -20,15 +20,24 @@
   --card-shadow: 0 4px 14px #07061526;
 }
 .session-view .signal-row {
+  position: relative;
   display: flex;
-  align-items: center;
-  height: 44px;
-  padding-left: 4px;
-  gap: 5px;
+  flex-direction: column;
   overflow: hidden;
   border-radius: 12px;
   color: var(--signal);
-  background: linear-gradient(105deg, var(--tint), color-mix(in srgb, var(--tint) 40%, var(--panel)) 55%, var(--tint));
+  background: linear-gradient(105deg, var(--tint), color-mix(in srgb, var(--tint) 42%, var(--panel)) 55%, var(--tint));
+  border: 1px solid color-mix(in srgb, var(--phase, #758391) 16%, transparent);
+}
+.signal-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px 6px 5px;
+  min-height: 50px;
+  min-width: 0;
 }
 .signal-row canvas {
   flex: none;
@@ -38,24 +47,110 @@
 [data-theme="dark"] .signal-row canvas, .dark .signal-row canvas {
   filter: brightness(1.3);
 }
+.signal-body {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
 .signal-row .signal-title {
   flex: none;
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: 650;
-  letter-spacing: .02em;
+  font-size: 14px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: .01em;
   white-space: nowrap;
   color: inherit;
 }
-.signal-row .session-wave {
-  margin-left: auto;
-  height: 100%;
-  width: 55%;
+.signal-model-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
-  flex: 0 1 55%;
-  color: color-mix(in srgb, var(--phase) 75%, var(--signal));
-  mask-image: linear-gradient(90deg, transparent, black 48%);
+  font-size: 12px;
+  line-height: 1.25;
 }
+.signal-model-name {
+  font-weight: 600;
+  color: color-mix(in srgb, var(--text) 88%, var(--signal));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.signal-effort-pill {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--signal);
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--phase, #758391) 26%, transparent);
+}
+.signal-row .session-wave {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 100%;
+  width: 60%;
+  pointer-events: none;
+  z-index: 0;
+  color: color-mix(in srgb, var(--phase) 75%, var(--signal));
+  mask-image: linear-gradient(90deg, transparent, black 46%);
+  -webkit-mask-image: linear-gradient(90deg, transparent, black 46%);
+}
+.signal-quota {
+  position: relative;
+  z-index: 1;
+  padding: 5px 11px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--phase, #758391) 14%, transparent);
+  background: color-mix(in srgb, var(--panel) 36%, transparent);
+  display: grid;
+  gap: 4px;
+}
+.signal-quota-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+.signal-quota-label {
+  color: var(--hint);
+  font-weight: 500;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.signal-quota-reset {
+  font-weight: 400;
+  font-size: 11px;
+}
+.signal-quota-val {
+  flex: none;
+  color: var(--text);
+  font-weight: 650;
+  white-space: nowrap;
+}
+.signal-quota-track {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+.signal-quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand);
+  transition: width 240ms ease, background-color 240ms ease;
+}
+.signal-quota-fill.is-warn { background: #d97706; }
+.signal-quota-fill.is-crit { background: #dc2626; }
 .session-view .model-tile {
   display: flex;
   align-items: center;

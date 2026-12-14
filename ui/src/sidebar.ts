@@ -1,6 +1,6 @@
 import { version } from "../package.json";
-import {tr,balance,type Account} from "./workbench.js"
-import type {ModelListPayload} from "./shared.js"
+import { tr } from "./workbench.js";
+import type { QuotaPayload, SettingsPayload } from "./shared.js";
 import { App } from "@modelcontextprotocol/ext-apps";
 import { onLangChange, t, toggleLang } from "./i18n.js";
 import { sessionWave } from "./session-wave.js";
@@ -53,14 +53,7 @@ html, body { background: var(--fg-surface); }
 .sb-files, .sb-summary .md-body { grid-template-columns: minmax(0, 1fr); }
 .sb-files .file-chip { padding: 7px; background: var(--fg-surface); }
 .sb-context { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11px; color: var(--fg-muted); }
-#sb-quick:not(:empty) { display: grid; gap: 6px; font-size: 12px; }
-#sb-quick .input {
-  margin-top: 6px;
-}
-#sb-quick small { font-size: 11px; line-height: 1.6; }
 .sb-card :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-#sb-model { width: 100%; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
-#sb-model:disabled { cursor: default; }
 .sb-turn-strip {
   display: grid; gap: 6px; padding: 7px 9px; border-radius: var(--fg-radius-sm);
   background: var(--fg-surface-2); border: 1px solid var(--fg-border); min-width: 0;
@@ -166,13 +159,17 @@ let pendingFocusHint: FocusHint | null = null;
 let pollGeneration = 0;
 let boundRow: TelemetryRecord | null = null;
 let disconnected = false;
-let routeGeneration = 0;
 let hostBinding = "";
 let hasFocusSignal = false;
 
 let pollTimer: number | null = null;
 let lastRenderSig = "";
 let lastSessionOptions = "";
+let quotaData: QuotaPayload | null = null;
+let showCodexQuota = true;
+let lastQuotaFetchAt = 0;
+let quotaInFlight = false;
+let lastRenderedRunning = false;
 
 function shortSourceTag(rec: TelemetryRecord): string {
   if (rec.provider_kind === "deepseek" || rec.provider === "deepseek") return "DS";
@@ -394,51 +391,62 @@ function renderSessionBar(sessions: SessionGroup[], globalTop: ReturnType<typeof
   );
 }
 
-async function quickModel(row: TelemetryRecord) {
-  const generation = ++routeGeneration;
-  const panel = document.getElementById("sb-quick")!;
-  panel.innerHTML = tr("加载中…", "Loading…");
-  const slot = row.tool === "codex_ask" ? "ask" : "task";
-  const values = { session_key: row.session_key, workspace_id: row.workspace_id, slot };
-  const settings = (model?: string) =>
-    app.callServerTool({ name: "codex_app_settings", arguments: { action: "session", values: model === undefined ? values : { ...values, model } } });
+function formatQuotaReset(resetsAt?: number | null): string {
+  if (!resetsAt) return "";
+  const diffSec = Math.max(0, Math.round(resetsAt - Date.now() / 1000));
+  if (diffSec < 60) return tr("即将重置", "resets soon");
+  const h = Math.floor(diffSec / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  return tr(`${h > 0 ? `${h}h ` : ""}${m}m 后重置`, `resets in ${h > 0 ? `${h}h ` : ""}${m}m`);
+}
+
+function renderQuota(): void {
+  const box = document.getElementById("sb-quota");
+  const labelEl = document.getElementById("sb-quota-label");
+  const valEl = document.getElementById("sb-quota-val");
+  const barEl = document.getElementById("sb-quota-bar");
+  const fillEl = document.getElementById("sb-quota-fill");
+  if (!box || !labelEl || !valEl || !barEl || !fillEl) return;
+
+  const primary = quotaData?.primary;
+  if (!showCodexQuota || !quotaData?.available || !primary) {
+    box.hidden = true;
+    return;
+  }
+
+  const used = Math.max(0, Math.min(100, Math.round(primary.used_percent)));
+  const resetStr = formatQuotaReset(primary.resets_at);
+  box.hidden = false;
+  labelEl.innerHTML = `${tr("5h 用量", "5h usage")}${resetStr ? ` <span class="signal-quota-reset">· ${escapeHtml(resetStr)}</span>` : ""}`;
+  valEl.textContent = `${used}%`;
+  barEl.setAttribute("aria-valuenow", String(used));
+  fillEl.style.width = `${used}%`;
+  fillEl.classList.toggle("is-crit", used >= 90);
+  fillEl.classList.toggle("is-warn", used >= 75 && used < 90);
+}
+
+async function fetchQuota(force = false): Promise<void> {
+  if (document.hidden || quotaInFlight || (!force && Date.now() - lastQuotaFetchAt < 55_000)) return;
+  quotaInFlight = true;
+  lastQuotaFetchAt = Date.now();
   try {
-    const [models, route, quotas] = await Promise.all([
-      app.callServerTool({ name: "codex_app_models", arguments: { snapshot: true } }),
-      settings(),
-      app.callServerTool({ name: "codex_app_quota", arguments: { view: "accounts" } }),
+    const [quotaRes, settingsRes] = await Promise.all([
+      app.callServerTool({ name: "codex_app_quota", arguments: {} }),
+      app.callServerTool({ name: "codex_app_settings", arguments: { action: "get" } }),
     ]);
-    if (generation !== routeGeneration) return;
-    const data = extractStructuredPayload<ModelListPayload>(models);
-    const current = extractStructuredPayload<{ model: string }>(route)?.model;
-    const wallets = extractStructuredPayload<{ accounts: Account[] }>(quotas)?.accounts || [];
-    if (!data || route.isError) throw Error();
-    const force = data.model_override_mode === "force" && data[`ui_default_${slot}_model`];
-    panel.innerHTML = `<label>${slot === "ask" ? t("routingAsk") : t("routingTask")} · ${force ? tr("全局强制", "Forced") : tr("仅本会话后续请求", "Future session requests")}
- <select class="input" style="width:100%" ${force ? "disabled" : ""}><button type="button"><selectedcontent></selectedcontent></button><option value="">${tr("继承默认", "Default")}</option>${data.models.map((m) => `<option value="${escapeHtml(m.id)}" ${(force || current) === m.id ? "selected" : ""} ${slot === "task" && m.can_write === false ? "disabled" : ""}>${escapeHtml([m.id, balance(wallets.find((a) => a.id === m.provider))].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
- <small class="muted">${tr("服务重启后重置。显式指定的模型或线程优先。跨来源不移交历史。", "Resets on restart. Explicit threads or models take priority. No history transfer.")}</small>`;
-    const select = panel.querySelector("select")!;
-    select.onchange = async () => {
-      ++routeGeneration;
-      select.disabled = true;
-      try {
-        const saved = await settings(select.value);
-        if (saved.isError) throw Error();
-        if (panel.contains(select)) showToast(t("settingsSavedToast"));
-      } catch {
-        select.value = current || "";
-        showToast(t("toolActionFailed"));
-      } finally {
-        select.disabled = false;
-      }
-    };
-    if (data.refreshing || wallets.some((a) => a.refreshing))
-      window.setTimeout(() => {
-        if (generation === routeGeneration && !document.hidden && document.activeElement !== select)
-          void quickModel(row);
-      }, 1400);
+    const settings = extractStructuredPayload<SettingsPayload>(settingsRes);
+    if (settings?.values && typeof settings.values.show_codex_quota === "boolean") {
+      showCodexQuota = settings.values.show_codex_quota;
+    }
+    const quota = extractStructuredPayload<QuotaPayload>(quotaRes);
+    if (quota && !quotaRes.isError) {
+      quotaData = quota;
+    }
+    renderQuota();
   } catch {
-    if (generation === routeGeneration) panel.textContent = t("toolActionFailed");
+    // Keep existing quota display cleanly if background refresh fails.
+  } finally {
+    quotaInFlight = false;
   }
 }
 
@@ -462,18 +470,27 @@ function mountShell(): void {
       </div>
       <div class="sb-session" id="sb-session" aria-live="polite"></div>
       <div class="sb-hero signal-row" id="sb-hero">
-        <canvas class="sb-orb" id="sb-orb-canvas" aria-hidden="true"></canvas>
-        <span class="sb-title signal-title" id="sb-title" role="status">${escapeHtml(phaseBadgeLabel("idle"))}</span>
         ${sessionWave}
+        <div class="signal-main">
+          <canvas class="sb-orb" id="sb-orb-canvas" aria-hidden="true"></canvas>
+          <div class="signal-body">
+            <span class="sb-title signal-title" id="sb-title" role="status">${escapeHtml(phaseBadgeLabel("idle"))}</span>
+            <div class="signal-model-row" id="sb-hero-model" hidden>
+              <span class="signal-model-name" id="sb-hero-model-name"></span>
+              <span class="signal-effort-pill" id="sb-hero-effort" hidden></span>
+            </div>
+          </div>
+        </div>
+        <div class="signal-quota" id="sb-quota" hidden>
+          <div class="signal-quota-meta">
+            <span class="signal-quota-label" id="sb-quota-label"></span>
+            <span class="signal-quota-val tabular" id="sb-quota-val"></span>
+          </div>
+          <div class="signal-quota-track" role="progressbar" id="sb-quota-bar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="signal-quota-fill" id="sb-quota-fill" style="width: 0%"></div>
+          </div>
+        </div>
       </div>
-      <button type="button" id="sb-model" class="model-tile" aria-expanded="false" aria-controls="sb-quick" hidden>
-        <span class="model-symbol">${ICONS.layers}</span>
-        <span class="model-info" id="sb-model-info"></span>
-        <svg class="model-arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-      <div id="sb-quick"></div>
       <div class="sb-turn-strip" id="sb-turn-strip" hidden></div>
       <div id="sb-steps"></div>
       <div id="sb-summary"></div>
@@ -485,12 +502,13 @@ function mountShell(): void {
   const canvas = document.getElementById("sb-orb-canvas") as HTMLCanvasElement | null;
   if (canvas) {
     try {
-      orb = new ParticleOrb(canvas, 44);
+      orb = new ParticleOrb(canvas, 40);
     } catch {
       orb = null;
     }
   }
   renderState(true);
+  renderQuota();
 }
 
 function renderState(force = false): void {
@@ -558,7 +576,9 @@ function renderState(force = false): void {
   hero.dataset.live = String(live);
   orb?.setState(phase);
 
-  const modelButton = document.getElementById("sb-model") as HTMLButtonElement;
+  const heroModelEl = document.getElementById("sb-hero-model")!;
+  const heroModelNameEl = document.getElementById("sb-hero-model-name")!;
+  const heroEffortEl = document.getElementById("sb-hero-effort")!;
   const turnStripEl = document.getElementById("sb-turn-strip");
   const stepsEl = document.getElementById("sb-steps");
   const summaryEl = document.getElementById("sb-summary");
@@ -566,21 +586,21 @@ function renderState(force = false): void {
   const errEl = document.getElementById("sb-err");
   const footEl = document.getElementById("sb-foot");
 
-  const quick=document.getElementById("sb-quick")!
-  if (!rec || boundRow?.call_id !== rec.call_id || !rec.workspace_id || !rec.session_key) {
-    ++routeGeneration
-    quick.replaceChildren()
-    modelButton.setAttribute("aria-expanded", "false");
-  }
   const sessionLabel = document.getElementById("sb-session")!;
   sessionLabel.textContent = session
     ? sessionName(session)
     : "";
   boundRow = rec;
-  modelButton.hidden = !rec;
-  modelButton.disabled = !(rec?.session_key && rec.workspace_id);
-  modelButton.querySelector(".model-arrow")!.toggleAttribute("hidden", modelButton.disabled);
   if (!rec || !session) {
+    if (lastRenderedRunning) {
+      lastRenderedRunning = false;
+      void fetchQuota(true);
+    }
+    heroModelEl.hidden = true;
+    heroModelNameEl.textContent = "";
+    heroModelNameEl.removeAttribute("data-step-tip");
+    heroEffortEl.textContent = "";
+    heroEffortEl.hidden = true;
     liveStartMono = null;
     currentCwd = "";
     currentThreadId = "";
@@ -601,24 +621,26 @@ function renderState(force = false): void {
     return;
   }
 
+  if (lastRenderedRunning && !isRunning) {
+    void fetchQuota(true);
+  } else if (Date.now() - lastQuotaFetchAt >= 60_000) {
+    void fetchQuota(false);
+  }
+  lastRenderedRunning = isRunning;
+
   currentCwd = rec.cwd || "";
   currentThreadId = rec.thread_id || session.threadId || "";
   if (copyBtn) copyBtn.hidden = !currentThreadId;
 
   const steps = rec.steps || [];
   liveStartMono = isRunning ? performance.now() - (rec.elapsed_ms || 0) : null;
-  const source = rec.provider_kind === "deepseek" || rec.provider === "deepseek"
-    ? t("providerBadgeDeepseek")
-    : rec.provider_kind === "relay" || (rec.provider && rec.provider !== "codex")
-      ? rec.provider && rec.provider !== "relay" ? rec.provider : t("providerBadgeRelay")
-      : t("providerBadgeOfficial");
-  const modelDetails = [
-    source,
-    rec.reasoning_effort !== "unknown" ? rec.reasoning_effort : "",
-    modelButton.disabled ? "" : tr("模型与额度", "Model & quotas"),
-  ].filter(Boolean).map((part) => `<span>${escapeHtml(part!)}</span>`).join("");
-  document.getElementById("sb-model-info")!.innerHTML =
-    `${escapeHtml(rec.model || "default")}<small class="model-meta">${modelDetails}</small>`;
+  const modelLabel = rec.model || "default";
+  const effortLabel = rec.reasoning_effort && rec.reasoning_effort !== "unknown" ? rec.reasoning_effort : "";
+  heroModelEl.hidden = false;
+  heroModelNameEl.textContent = modelLabel;
+  heroModelNameEl.setAttribute("data-step-tip", effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel);
+  heroEffortEl.textContent = effortLabel;
+  heroEffortEl.hidden = !effortLabel;
 
   if (turnStripEl) {
     if (session.turns.length > 1) {
@@ -727,7 +749,7 @@ stepTip.innerHTML = `<button type="button" class="btn btn-subtle">${ICONS.copy}<
 document.body.append(stepTip);
 const stepTipText = stepTip.querySelector<HTMLDivElement>("#sb-step-tip-text")!;
 const stepTipCopy = stepTip.querySelector<HTMLButtonElement>("button")!;
-const stepAnchorSelector = "#sb-session, .event-label";
+const stepAnchorSelector = "#sb-session, #sb-hero-model-name, .event-label";
 let tipAnchor: HTMLElement | null = null;
 let tipOpenTimer = 0;
 let tipCloseTimer = 0;
@@ -903,15 +925,6 @@ root.addEventListener("click", async (event) => {
     changeSession("auto");
     return;
   }
-  if(button.id==="sb-model"&&boundRow){
-    const panel=document.getElementById("sb-quick")!
-    button.setAttribute("aria-expanded", String(!panel.childNodes.length));
-    if (panel.childNodes.length) {
-      ++routeGeneration;
-      panel.replaceChildren();
-    } else void quickModel(boundRow);
-    return
-  }
   if (button.dataset.turnCall) {
     selectedTurnCallId = button.dataset.turnCall;
     renderState(true);
@@ -953,6 +966,7 @@ window.setInterval(() => {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     void fetchTelemetry();
+    void fetchQuota(false);
   } else if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
     pollTimer = null;
@@ -1007,3 +1021,4 @@ applyThemeFromContext(app.getHostContext());
 hostFocus(app.getHostContext());
 orb?.redraw();
 if (!pollGeneration) void fetchTelemetry();
+void fetchQuota(true);
