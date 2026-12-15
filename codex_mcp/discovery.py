@@ -129,11 +129,44 @@ def find_codex_exe(
     )
 
 
+def _merge_catalog_models(cached_models: dict[str, Any], catalog_path: Path) -> None:
+    try:
+        data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    entries = (data.get("models") or data.get("data")) if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        slug = item.get("slug") or item.get("id") or item.get("model")
+        if not isinstance(slug, str) or not slug:
+            continue
+        levels = (
+            item.get("supported_reasoning_levels") or item.get("supportedReasoningEfforts")
+            or item.get("supported_reasoning_efforts")
+        )
+        supported = []
+        for level in levels if isinstance(levels, list) else []:
+            effort = (level.get("effort") or level.get("reasoningEffort")) if isinstance(level, dict) else level
+            if isinstance(effort, str) and effort:
+                supported.append(effort)
+        cached_models[slug] = {
+            "slug": slug,
+            "display_name": item.get("display_name") or item.get("displayName") or slug,
+            "description": item.get("description") or "",
+            "default_reasoning_level": item.get("default_reasoning_level") or item.get("defaultReasoningEffort"),
+            "supported_reasoning_levels": supported,
+            "visibility": item.get("visibility", "list"),
+            "priority": item.get("priority", 999),
+        }
+
+
 def read_codex_defaults(codex_home: Path | None = None) -> dict[str, Any]:
     """Read default model, reasoning effort, and cached model metadata from ~/.codex."""
     base = codex_home or _resolve_codex_home()
     config_path = base / "config.toml"
-    cache_path = base / "models_cache.json"
 
     defaults: dict[str, Any] = {
         "default_model": None,
@@ -142,6 +175,7 @@ def read_codex_defaults(codex_home: Path | None = None) -> dict[str, Any]:
         "cached_models": {},
         "mcp_server_names": [],
     }
+    _merge_catalog_models(defaults["cached_models"], base / "models_cache.json")
 
     if config_path.is_file():
         try:
@@ -155,30 +189,11 @@ def read_codex_defaults(codex_home: Path | None = None) -> dict[str, Any]:
                     name for name, server in servers.items()
                     if isinstance(server, dict) and _MCP_SERVER_NAME_RE.fullmatch(name)
                 )
-        except (OSError, ValueError):
-            pass
-
-    if cache_path.is_file():
-        try:
-            cache_data = json.loads(cache_path.read_text(encoding="utf-8"))
-            for item in cache_data.get("models", []):
-                slug = item.get("slug")
-                if not slug:
-                    continue
-                defaults["cached_models"][slug] = {
-                    "slug": slug,
-                    "display_name": item.get("display_name") or slug,
-                    "description": item.get("description") or "",
-                    "default_reasoning_level": item.get("default_reasoning_level"),
-                    "supported_reasoning_levels": [
-                        lvl.get("effort")
-                        for lvl in (item.get("supported_reasoning_levels") or [])
-                        if lvl.get("effort")
-                    ],
-                    "visibility": item.get("visibility", "list"),
-                    "priority": item.get("priority", 999),
-                }
-        except (OSError, ValueError):
+            raw_catalog = parsed.get("model_catalog_json")
+            if isinstance(raw_catalog, str) and raw_catalog.strip():
+                catalog_path = Path(raw_catalog).expanduser()
+                _merge_catalog_models(defaults["cached_models"], base / catalog_path)
+        except (OSError, ValueError, RuntimeError):
             pass
 
     return defaults

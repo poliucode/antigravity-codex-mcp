@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-codex-mcp"
-version = "5.0.1"
+version = "5.0.2"
 description = "Antigravity Model Hub: local Codex, DeepSeek & OpenAI-compatible multi-model MCP server with account quotas, routing, and live Task Status monitor."
 readme = "README.md"
 license = "MIT"

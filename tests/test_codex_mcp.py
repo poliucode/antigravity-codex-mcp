@@ -190,6 +190,33 @@ class TestCodexDiscoveryAndConfig(unittest.TestCase):
                 ["low", "high"],
             )
 
+    def test_read_codex_defaults_merges_custom_model_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            catalog_path = base / "catalog.json"
+            (base / "models_cache.json").write_text(json.dumps({"models": [
+                {"slug": "vendor-a/model-1", "display_name": "Cached name"},
+                {"slug": "cache-only"},
+            ]}), encoding="utf-8")
+            entries = [
+                {"id": "vendor-a/model-1", "displayName": "Official model", "defaultReasoningEffort": "high",
+                 "supportedReasoningEfforts": ["low", {"reasoningEffort": "high"}]},
+                {"model": "vendor-b/model-2", "supported_reasoning_efforts": [{"effort": "medium"}]},
+            ]
+            for path in (catalog_path.name, catalog_path.as_posix()):
+                for catalog in ({"models": entries}, {"data": entries}, entries):
+                    with self.subTest(path=path, catalog_type=type(catalog)):
+                        (base / "config.toml").write_text(
+                            f"model_catalog_json = {json.dumps(path)}\n", encoding="utf-8",
+                        )
+                        catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+                        cached = codex_client.read_codex_defaults(base)["cached_models"]
+                        self.assertEqual(set(cached), {"cache-only", "vendor-a/model-1", "vendor-b/model-2"})
+                        self.assertEqual(cached["vendor-a/model-1"]["display_name"], "Official model")
+                        self.assertEqual(cached["vendor-a/model-1"]["default_reasoning_level"], "high")
+                        self.assertEqual(cached["vendor-a/model-1"]["supported_reasoning_levels"], ["low", "high"])
+                        self.assertEqual(cached["vendor-b/model-2"]["supported_reasoning_levels"], ["medium"])
+
     def test_git_delta_reports_non_git_gracefully(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(codex_client.get_git_status_map(tmp))
@@ -443,6 +470,85 @@ class TestAppServerClient(unittest.TestCase):
         self.enterContext(mock.patch.object(codex_mcp_client, "threading", client_threading))
         self.addCleanup(join_threads)
         self.addCleanup(self.client.shutdown)
+
+    def test_official_slash_models_route_and_remain_valid_defaults(self) -> None:
+        ask_model, task_model = "vendor-a/model-1", "vendor-b/model-2"
+        self.client.manage_providers("save", provider={
+            "id": "relay", "base_url": "https://relay.example", "api_key": "test-key", "models": ["relay-model"],
+        })
+        self.client.providers._threads["ext-existing"] = {"provider": "relay", "raw_model": "relay-model"}
+        self.client.manage_settings("update", values={
+            "default_ask_model": ask_model, "default_ask_reasoning_effort": "high",
+            "default_task_model": task_model, "default_task_reasoning_effort": "medium",
+        })
+        live = {"data": [{"id": ask_model}, {"id": task_model}]}
+
+        def launch(**kwargs):
+            return ({
+                "job_id": "test", "model": kwargs["model"],
+                "reasoning_effort": kwargs["reasoning_effort"], "thread_id": kwargs["thread_id"],
+            }, None, None)
+
+        with (
+            mock.patch.object(codex_mcp_client, "read_codex_defaults", return_value={}),
+            mock.patch.object(self.client, "ensure_started"),
+            mock.patch.object(self.client, "_request", return_value=live) as request_catalog,
+            mock.patch.object(self.client, "_launch_job", side_effect=launch) as launched,
+            mock.patch.object(self.client, "_wait_for_job"),
+        ):
+            def call(tool, **kwargs):
+                return run_server._call_tool(self.client, tool, {"prompt": "Test", "cwd": self.tmp, **kwargs})
+
+            def check_route(tool, model, effort, expected_effort, **kwargs):
+                call(tool, model=model, reasoning_effort=effort, **kwargs)
+                params = launched.call_args.kwargs
+                self.assertEqual(params["model"], model)
+                self.assertEqual(params["reasoning_effort"], expected_effort)
+                self.assertIsNone(params["external_route"])
+
+            for mode in ("fallback", "force"):
+                self.client.manage_settings("update", values={"model_override_mode": mode})
+                for tool, model, default_effort in (
+                    ("codex_ask", ask_model, "high"),
+                    ("codex_run_task", task_model, "medium"),
+                    ("codex_start_task", task_model, "medium"),
+                ):
+                    with self.subTest(mode=mode, tool=tool):
+                        check_route(tool, model, "low", "low" if mode == "fallback" else default_effort)
+            request_catalog.assert_called_once_with("model/list", {}, timeout_sec=15.0)
+
+            catalog = self.client.list_models()
+            models = {model["id"]: model for model in catalog["models"]}
+            for slot, model, effort in (("ask", ask_model, "high"), ("task", task_model, "medium")):
+                self.assertFalse(catalog[f"{slot}_model_stale"])
+                self.assertEqual(catalog[f"configured_{slot}_model"], model)
+                self.assertEqual(catalog[f"configured_{slot}_reasoning_effort"], effort)
+                self.assertTrue(models[model][f"is_{slot}_default"])
+            self.assertFalse(models[ask_model]["is_task_default"])
+            self.assertFalse(models[task_model]["is_ask_default"])
+
+            check_route("codex_ask", ask_model, "low", "low", thread_id="official-existing")
+            with self.assertRaisesRegex(ValueError, "Model and thread belong to different connections"):
+                call("codex_ask", model=ask_model, thread_id="ext-existing")
+            self.client.manage_settings("update", values={"default_ask_model": "missing/model"})
+            for thread_id in (None, "official-existing"):
+                with self.subTest(thread_id=thread_id):
+                    with self.assertRaisesRegex(ValueError, "^Unknown model connection$"):
+                        call("codex_ask", model="missing/model", thread_id=thread_id)
+            self.assertTrue(self.client.list_models()["ask_model_stale"])
+
+    def test_deleting_missing_provider_preserves_official_slash_model_routes(self) -> None:
+        model = "vendor-a/model-1"
+        self.client.manage_settings("update", values={
+            "default_ask_model": model, "default_ask_reasoning_effort": "high",
+        })
+        routes = {(self.tmp, "session", "ask"): model}
+        self.client.workbench.routes = routes.copy()
+        result = self.client.manage_providers("delete", provider_id="vendor-a")
+        self.assertIs(result["deleted"], False)
+        self.assertEqual(self.client.settings.get_str("default_ask_model"), model)
+        self.assertEqual(self.client.settings.get_str("default_ask_reasoning_effort"), "high")
+        self.assertEqual(self.client.workbench.routes, routes)
 
     def test_dual_slot_model_routing_fallback_force_and_stale_recovery(self) -> None:
         self.client.settings = SettingsStore(Path(self.tmp) / "settings.json")

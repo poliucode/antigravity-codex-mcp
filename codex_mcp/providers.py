@@ -542,8 +542,9 @@ class ProviderManager:
         if thread_id and model:
             bound = self.resolve_route(None, thread_id)
             expected = bound[0]["id"] if bound else "codex"
-            requested = model.split("/", 1)[0] if "/" in model else "codex"
-            if expected != requested.lower():
+            req_prefix = model.split("/", 1)[0].strip().lower() if "/" in model else ""
+            requested = req_prefix if (req_prefix and self.store.get_raw(req_prefix) is not None) else "codex"
+            if expected != requested:
                 raise ValueError("Model and thread belong to different connections.")
         if isinstance(model, str) and "/" in model:
             prefix, model_id = model.split("/", 1)

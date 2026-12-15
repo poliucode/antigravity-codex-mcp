@@ -161,6 +161,7 @@ class CodexAppServerClient:
         self._active_app_calls = 0
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._official_model_ids: frozenset[str] = frozenset()
         self._next_id = 1
         self._pending: dict[int, _PendingRequest] = {}
         self._thread_queues: dict[str, Queue[dict[str, Any] | None]] = {}
@@ -572,29 +573,92 @@ class CodexAppServerClient:
             shutil.rmtree(self._ask_cwd, ignore_errors=True)
             self._ask_cwd = None
 
-    def _resolve_slot_defaults(self, slot: str, codex_defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _official_known_models(
+        self, codex_defaults: dict[str, Any] | None = None, official_model_ids: set[str] | None = None,
+    ) -> set[str]:
+        defaults = read_codex_defaults() if codex_defaults is None else codex_defaults
+        known = set(defaults.get("cached_models") or {})
+        default_model = defaults.get("default_model")
+        if isinstance(default_model, str):
+            known.add(default_model)
+        with self._state_lock:
+            known.update(self._official_model_ids)
+        with self.workbench.lock:
+            entry = self.workbench.entries.get("catalog")
+            cached = (entry.data or {}).get("models") if entry else None
+        if isinstance(cached, list):
+            known.update(model["id"] for model in cached if model.get("id"))
+        if official_model_ids is not None:
+            known.update(official_model_ids)
+        return known
+
+    def _is_official_model(
+        self, model: str | None, *, codex_defaults: dict[str, Any] | None = None,
+        official_model_ids: set[str] | None = None, probe_live: bool = False,
+    ) -> bool:
+        if not model:
+            return False
+        if "/" not in model or model in self._official_known_models(codex_defaults, official_model_ids):
+            return True
+        with self._state_lock:
+            should_probe = probe_live and not self._official_model_ids
+        if should_probe:
+            try:
+                self._official_catalog()
+            except (OSError, RuntimeError, TimeoutError):
+                pass
+            with self._state_lock:
+                return model in self._official_model_ids
+        return False
+
+    def _classify_model(
+        self, model: str | None, *, codex_defaults: dict[str, Any] | None = None,
+        official_model_ids: set[str] | None = None, probe_live: bool = False,
+    ) -> str:
+        if not model:
+            return "none"
+        if "/" not in model:
+            return "official"
+        prefix = model.split("/", 1)[0].strip().lower()
+        if prefix and self.providers.store.get_raw(prefix) is not None:
+            try:
+                route = self.providers.resolve_route(model, None)
+            except ValueError:
+                return "stale"
+            return "external" if route is not None else "stale"
+        if self._is_official_model(
+            model, codex_defaults=codex_defaults, official_model_ids=official_model_ids, probe_live=probe_live,
+        ):
+            return "official"
+        return "stale"
+
+    def _resolve_slot_defaults(
+        self, slot: str, codex_defaults: dict[str, Any] | None = None, *,
+        official_model_ids: set[str] | None = None, probe_live: bool = False,
+    ) -> dict[str, Any]:
         raw_ui_model = self.settings.get_str(f"default_{slot}_model", "")
         raw_ui_effort = self.settings.get_str(f"default_{slot}_reasoning_effort", "")
-        external = "/" in raw_ui_model
-        stale = False
-        if external:
-            try:
-                stale = self.providers.resolve_route(raw_ui_model, None) is None
-            except ValueError:
-                # Disabled providers and providers without a routable model reject explicit routes.
-                stale = True
+        kind = self._classify_model(
+            raw_ui_model, codex_defaults=codex_defaults, official_model_ids=official_model_ids, probe_live=probe_live,
+        )
+        external = kind == "external"
+        stale = kind == "stale"
         ui_model = "" if stale else raw_ui_model
-        ui_effort = "" if external else raw_ui_effort
+        ui_effort = "" if external or stale else raw_ui_effort
         cfg_model = (codex_defaults or {}).get("default_model")
         cfg_effort = (codex_defaults or {}).get("default_reasoning_effort")
         effective_model = ui_model or cfg_model
-        effective_effort = None if effective_model and "/" in effective_model else (ui_effort or cfg_effort)
+        effective_external = external if ui_model else self._classify_model(
+            cfg_model, codex_defaults=codex_defaults, official_model_ids=official_model_ids,
+        ) == "external"
+        effective_effort = None if effective_external else (ui_effort or cfg_effort)
         return {
             "raw_ui_model": raw_ui_model,
             "raw_ui_effort": raw_ui_effort,
             "ui_model": ui_model,
             "ui_effort": ui_effort,
             "stale": stale,
+            "external": external,
             "effective_model": effective_model,
             "effective_effort": effective_effort,
         }
@@ -606,30 +670,44 @@ class CodexAppServerClient:
         caller_model = (model or "").strip() or None
         caller_effort = (reasoning_effort or "").strip() or None
         if thread_id and thread_id.strip():
+            if caller_model and "/" in caller_model and not thread_id.strip().startswith("ext-"):
+                prefix = caller_model.split("/", 1)[0].strip().lower()
+                if self.providers.store.get_raw(prefix) is None and not self._is_official_model(
+                    caller_model, probe_live=True,
+                ):
+                    raise ValueError("Unknown model connection")
             return caller_model, caller_effort
 
-        slot_info = self._resolve_slot_defaults(slot)
+        slot_info = self._resolve_slot_defaults(slot, probe_live=True)
         mode = self.settings.get_str("model_override_mode", "fallback")
         ui_model = slot_info["ui_model"] or None
         ui_effort = slot_info["ui_effort"] or None
         if mode == "force" and ui_model:
             effort = ui_effort or (caller_effort if caller_model in {None, ui_model} else None)
-            return ui_model, None if "/" in ui_model else effort
+            return ui_model, None if slot_info["external"] else effort
 
         if not caller_model and session_key:
             workspace = self.workspace_id(cwd or self._get_ask_cwd())
             with self.workbench.lock:
                 caller_model = self.workbench.routes.get((workspace, session_key.strip(), slot))
-        if caller_model and "/" in caller_model and not self.providers.resolve_route(caller_model, None):
-            raise ValueError("Unknown model connection")
+        caller_is_external = False
+        if caller_model and "/" in caller_model:
+            route = self.providers.resolve_route(caller_model, None)
+            if route is not None:
+                caller_is_external = True
+            elif not self._is_official_model(caller_model, probe_live=True):
+                raise ValueError("Unknown model connection")
         effective_model = caller_model or ui_model
-        if effective_model and "/" in effective_model:
+        effective_is_external = caller_is_external if caller_model else slot_info["external"]
+        if effective_model and effective_is_external:
             return effective_model, None
         return effective_model, (ui_effort or caller_effort) if mode == "force" else (caller_effort or ui_effort)
 
-    def _configured_model_defaults(self, defaults: dict[str, Any]) -> dict[str, Any]:
-        ask = self._resolve_slot_defaults("ask", defaults)
-        task = self._resolve_slot_defaults("task", defaults)
+    def _configured_model_defaults(
+        self, defaults: dict[str, Any], *, official_model_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
+        ask = self._resolve_slot_defaults("ask", defaults, official_model_ids=official_model_ids)
+        task = self._resolve_slot_defaults("task", defaults, official_model_ids=official_model_ids)
         return {
             "configured_default_model": task["effective_model"] or ask["effective_model"] or defaults.get("default_model"),
             "configured_default_reasoning_effort": (
@@ -694,6 +772,8 @@ class CodexAppServerClient:
                 }
             )
 
+        with self._state_lock:
+            self._official_model_ids = frozenset(m["id"] for m in models if m.get("id"))
         return {"models": models}
 
     def _merge_catalog(self, official):
@@ -703,7 +783,9 @@ class CodexAppServerClient:
         for external in self.providers.list_enabled_models():
             external["can_write"] = allow_write and external["tool_mode"] not in ("read_only", "disabled")
             models.append(external)
-        configured = self._configured_model_defaults(defaults)
+        configured = self._configured_model_defaults(
+            defaults, official_model_ids={m["id"] for m in official.get("models", []) if m.get("id")},
+        )
         for model in models:
             model["is_ask_default"] = model["id"] == configured["configured_ask_model"]
             model["is_task_default"] = model["id"] == configured["configured_task_model"]
@@ -1710,7 +1792,7 @@ class CodexAppServerClient:
         if action == "delete" and provider_id:
             provider_id = provider_id.strip().lower()
         result = self.providers.manage(action, provider_id=provider_id, enabled=enabled, provider=provider)
-        if action == "delete" and provider_id:
+        if action == "delete" and provider_id and result.get("deleted"):
             prefix = f"{provider_id}/"
             with self.workbench.lock:
                 self.workbench.routes = {k: v for k, v in self.workbench.routes.items() if not v.startswith(prefix)}
