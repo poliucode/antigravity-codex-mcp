@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-codex-hub",
+  "displayName": "Codex Model Hub",
+  "version": "5.0.2",
+  "description": "Local Codex, DeepSeek & OpenAI-compatible multi-model MCP plugin for Antigravity, with optional native sidebar integration (Model Hub dashboard, conversation-scoped Codex sub-threads, and docked detail drawer).",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/poliucode/antigravity-codex-mcp",
+  "suggestedPrompts": [
+    "Open Model Hub to inspect Codex and multi-model quotas and routing",
+    "List available Codex and third-party models and run a read-only code review"
+  ]
+}

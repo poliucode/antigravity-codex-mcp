@@ -2871,6 +2871,23 @@ class TestThirdPartyProvidersAndDeepSeek(unittest.TestCase):
                 c2.shutdown()
 
 
+class TestDomBridgeOptIn(unittest.TestCase):
+    def test_dom_bridge_disabled_by_default_preserves_antigravity_entrypoints(self):
+        with mock.patch.dict(os.environ, {"CODEX_DOM_BRIDGE": ""}, clear=False):
+            tools = {t["name"]: t for t in run_server._build_tools()}
+            self.assertIn("com.google.antigravity/ui", tools["codex_open_monitor"]["_meta"])
+            self.assertIn("com.google.antigravity/ui", tools["codex_open_status"]["_meta"])
+
+    def test_dom_bridge_enabled_hides_duplicate_entrypoints_and_imports_bridge(self):
+        import local_bridge
+
+        with mock.patch.dict(os.environ, {"CODEX_DOM_BRIDGE": "1"}, clear=False):
+            tools = {t["name"]: t for t in run_server._build_tools()}
+            self.assertNotIn("com.google.antigravity/ui", tools["codex_open_monitor"]["_meta"])
+            self.assertNotIn("com.google.antigravity/ui", tools["codex_open_status"]["_meta"])
+        self.assertTrue(callable(local_bridge.start_local_bridge))
+
+
 class TestCoreEnhancements(unittest.TestCase):
     def test_macos_chatgpt_bundled_codex_discovery(self):
         from codex_mcp import discovery

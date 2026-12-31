@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "hub": {
+      "command": "${PLUGIN_ROOT}/bin/start-server.sh",
+      "args": [],
+      "env": {
+        "CODEX_DOM_BRIDGE": "1",
+        "CODEX_TELEMETRY_FILE": "${PLUGIN_DATA}/codex-mcp-telemetry.jsonl",
+        "CODEX_PROVIDERS_FILE": "${PLUGIN_DATA}/codex-mcp-providers.json",
+        "CODEX_SETTINGS_FILE": "${PLUGIN_DATA}/codex-mcp-settings.json",
+        "CODEX_BRIDGE_FILE": "${PLUGIN_DATA}/bridge.json",
+        "CODEX_TELEMETRY_PROMPT_LIMIT": "4000",
+        "CODEX_TELEMETRY_SUMMARY_LIMIT": "12000",
+        "CODEX_TELEMETRY_STEP_DETAIL_LIMIT": "2400",
+        "CODEX_TELEMETRY_MAX_STEPS": "60"
+      }
+    }
+  }
+}

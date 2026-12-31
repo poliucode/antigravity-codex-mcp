@@ -54,7 +54,12 @@ def _open_world_hint_enabled() -> bool:
     return os.environ.get("CODEX_OPEN_WORLD_HINT", "").strip().lower() in {"1", "true", "yes"}
 
 
+def _dom_bridge_enabled() -> bool:
+    return os.environ.get("CODEX_DOM_BRIDGE", "").strip().lower() in {"1", "true", "yes"}
+
+
 def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
+    use_dom_bridge = _dom_bridge_enabled()
     owh = _open_world_hint_enabled() if open_world_hint is None else bool(open_world_hint)
     tools: list[dict[str, Any]] = [
         {
@@ -250,14 +255,18 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                 "destructiveHint": False,
                 "openWorldHint": False,
             },
-            "_meta": {
-                "ui": {"resourceUri": DASHBOARD_URI},
-                "com.google.antigravity/ui": {
-                    "entrypoints": [
-                        {"type": "global", "title": "Model Hub"},
-                    ]
-                },
-            },
+            "_meta": (
+                {"ui": {"resourceUri": DASHBOARD_URI}}
+                if use_dom_bridge
+                else {
+                    "ui": {"resourceUri": DASHBOARD_URI},
+                    "com.google.antigravity/ui": {
+                        "entrypoints": [
+                            {"type": "global", "title": "Model Hub"},
+                        ]
+                    },
+                }
+            ),
         },
         {
             "name": "codex_open_status",
@@ -280,14 +289,18 @@ def _build_tools(open_world_hint: bool | None = None) -> list[dict[str, Any]]:
                 "destructiveHint": False,
                 "openWorldHint": False,
             },
-            "_meta": {
-                "ui": {"resourceUri": SIDEBAR_URI},
-                "com.google.antigravity/ui": {
-                    "entrypoints": [
-                        {"type": "aux_pane", "title": "Task Status"},
-                    ]
-                },
-            },
+            "_meta": (
+                {"ui": {"resourceUri": SIDEBAR_URI}}
+                if use_dom_bridge
+                else {
+                    "ui": {"resourceUri": SIDEBAR_URI},
+                    "com.google.antigravity/ui": {
+                        "entrypoints": [
+                            {"type": "aux_pane", "title": "Task Status"},
+                        ]
+                    },
+                }
+            ),
         },
         {
             "name": "codex_get_telemetry",
@@ -842,6 +855,13 @@ def main(argv: list[str] | None = None) -> int:
         report = client.run_doctor()
         print(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
+
+    if _dom_bridge_enabled():
+        try:
+            from local_bridge import start_local_bridge
+            start_local_bridge(client, handle_message, UI_DIST_DIR / "dashboard.html")
+        except Exception:
+            pass
 
     wait_slots = threading.BoundedSemaphore(MAX_CONCURRENT_WAITS)
     with (
